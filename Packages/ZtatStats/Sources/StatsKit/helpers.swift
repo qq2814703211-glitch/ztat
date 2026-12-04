@@ -941,6 +941,13 @@ public func process(path: String, arguments: [String], environment: [String: Str
     
     inputPipe.fileHandleForWriting.closeFile()
     guard drained.wait(timeout: .now() + 2) == .success else {
+        // The drain blocks may still be parked in `readDataToEndOfFile()`. Closing
+        // the read ends is what releases them; returning without doing so leaks
+        // two global-queue threads per occurrence, and enough of those exhaust
+        // libdispatch's thread pool (the shipped build froze with 90 threads
+        // blocked on child-process waits).
+        try? outputPipe.fileHandleForReading.close()
+        try? errorPipe.fileHandleForReading.close()
         error("\(path) did not exit within \(Int(timeout))s and could not be killed")
         return nil
     }

@@ -1843,6 +1843,20 @@ internal enum VitalsAuxiliaryScanner {
         _ = runCommand(bin, args: [action, id], timeoutSeconds: 5.0)
     }
 
+    /// Runs a child process with a hard deadline and returns its stdout.
+    ///
+    /// The deadline must reclaim everything, not just stop waiting: a child that
+    /// ignores `SIGTERM` used to leave `waitUntilExit()` parked on a global
+    /// utility thread for the rest of the process's life. Repeated timeouts then
+    /// accumulated blocked threads until libdispatch hit its 90-thread soft limit,
+    /// after which the main thread could no longer get a synchronous callback
+    /// through and the whole UI froze (observed as "clicking the menu bar icon
+    /// does nothing", with 90 threads in `-[NSConcreteTask waitUntilExit]`).
+    ///
+    /// So on timeout: `SIGTERM`, then `SIGKILL` if the child is still alive, and
+    /// always join the drain thread with its own bound. Closing the read end is
+    /// what lets a blocked `readDataToEndOfFile()` return, so it happens before
+    /// the join rather than after.
     static func runCommand(_ path: String, args: [String], timeoutSeconds: TimeInterval) -> String? {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
@@ -1855,21 +1869,63 @@ internal enum VitalsAuxiliaryScanner {
         // CRITICAL: Drain stdout concurrently BEFORE waitUntilExit() so outputs > 64 KB
         // (such as `/bin/ps` at ~160 KB or `lsof`/`sample`) never deadlock the pipe buffer.
         let readHandle = pipe.fileHandleForReading
-        var collected = Data()
+        let box = CommandOutputBox()
         let sema = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .utility).async {
-            collected = readHandle.readDataToEndOfFile()
+            // Read until EOF or until another thread closes the descriptor.
+            box.set(readHandle.readDataToEndOfFile())
             task.waitUntilExit()
             sema.signal()
         }
 
-        if sema.wait(timeout: .now() + timeoutSeconds) == .timedOut {
-            if task.isRunning {
-                task.terminate()
-            }
-            try? readHandle.close()
-            return nil
+        if sema.wait(timeout: .now() + timeoutSeconds) == .success {
+            return String(data: box.data, encoding: .utf8)
         }
-        return String(data: collected, encoding: .utf8)
+
+        // Deadline hit. Kill hard, then unblock the reader and reap the thread.
+        Self.terminateAndReap(task, readHandle: readHandle, drain: sema)
+        return nil
+    }
+
+    /// Ends a child that outlived its deadline and guarantees the drain thread is
+    /// released, so no global-queue thread is leaked per timeout.
+    ///
+    /// `readHandle.close()` is what makes a `readDataToEndOfFile()` blocked on the
+    /// pipe return, so it precedes the join. The join itself is bounded: if a
+    /// descendant inherited the write end and keeps the pipe open, the thread is
+    /// already past the read and blocked only in `waitUntilExit()`, which the
+    /// `SIGKILL` resolves.
+    private static func terminateAndReap(_ task: Process, readHandle: FileHandle, drain: DispatchSemaphore) {
+        if task.isRunning {
+            task.terminate()
+            // Give a well-behaved child a moment to exit before escalating.
+            let graceful = DispatchSemaphore(value: 0)
+            task.terminationHandler = { _ in graceful.signal() }
+            if task.isRunning {
+                _ = graceful.wait(timeout: .now() + 0.5)
+            }
+            task.terminationHandler = nil
+        }
+        if task.isRunning {
+            kill(task.processIdentifier, SIGKILL)
+        }
+        // Unblock the reader, then join it so the thread is returned to the pool.
+        try? readHandle.close()
+        if drain.wait(timeout: .now() + 2) == .timedOut {
+            error("VitalsAuxiliaryScanner: \(task.executableURL?.path ?? "child") did not drain within 2s after SIGKILL")
+        }
+    }
+
+    private final class CommandOutputBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = Data()
+
+        var data: Data {
+            lock.withLock { self.stored }
+        }
+
+        func set(_ value: Data) {
+            lock.withLock { self.stored = value }
+        }
     }
 }
