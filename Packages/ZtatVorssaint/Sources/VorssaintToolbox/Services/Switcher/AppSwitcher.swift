@@ -1983,7 +1983,32 @@ final class AppSwitcher: ObservableObject {
             return
         }
 
-        let refreshed = WindowEnumerator.listWindows(for: pid, maximumCount: 64)
+        // The confirmation walk is window-server plus Accessibility round
+        // trips; the retry is scheduled on the main queue, so read it off
+        // main and come back with the answer.
+        let snapshot = WindowEnumerator.snapshot()
+        frontAppReadQueue.async { [weak self] in
+            let refreshed = WindowEnumerator.listWindows(for: pid, maximumCount: 64, snapshot: snapshot)
+            DispatchQueue.main.async { [weak self] in
+                self?.applyClosingConfirmation(itemID: itemID,
+                                               windowID: windowID,
+                                               pid: pid,
+                                               attempt: attempt,
+                                               generation: generation,
+                                               refreshed: refreshed)
+            }
+        }
+    }
+
+    private func applyClosingConfirmation(itemID: String, windowID: CGWindowID, pid: pid_t,
+                                          attempt: Int, generation: UInt64,
+                                          refreshed: [SwitcherItem]) {
+        guard sessionActive,
+              routeLock.withLock({ sessionStartGeneration == generation }) else { return }
+        guard sessionItems.contains(where: { $0.id == itemID }) else {
+            finishTrackingClose(itemID: itemID)
+            return
+        }
         guard !refreshed.contains(where: { $0.windowID == windowID }) else {
             // Still there after the retries: the app kept it, so it is a
             // normal entry again and the release may raise it.

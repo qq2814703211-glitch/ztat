@@ -310,27 +310,17 @@ final class AnchoredStatusPanel: NSPanel {
         pendingReveal = true
         pendingRevealStyle = revealStyle
         hasNotifiedReveal = false
+        // The reveal is queued before `show` returns, so it runs on the first
+        // main-queue turn after the caller's current block. A second block
+        // queued behind it could never run first, and a timer on another queue
+        // would only queue a third one behind it too — the ordering is FIFO
+        // either way. The only thing that can keep the panel ordered in but
+        // transparent is a caller that blocks the main queue after `show`, and
+        // that is the blocking work's problem to fix, not this window's.
         DispatchQueue.main.async { [weak self] in
             self?.revealAfterSettling()
         }
-        // Visibility floor: the fade is queued on the main queue, so a main
-        // thread busy with a long task delays it and leaves the panel ordered in
-        // but fully transparent (`isVisible == true`, `alphaValue == 0`). The
-        // user then sees nothing, and because `isShown` already reports true the
-        // next click takes the close branch — every further click looks dead.
-        // This bounded fallback makes the panel visible without waiting for the
-        // fade, while the normal path still fades in first.
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.revealVisibilityFloor) { [weak self] in
-            guard let self, self.pendingReveal, self.isVisible else { return }
-            self.pendingReveal = false
-            self.alphaValue = 1
-        }
     }
-
-    /// Upper bound on how long the panel may stay ordered in but invisible.
-    /// Kept well under the 300 ms interaction budget so a starved main queue
-    /// still produces a visible response to the click.
-    private static let revealVisibilityFloor: TimeInterval = 0.25
 
     /// Shows this panel as the attached detail window beside the summary.
     /// Placement comes from `StatusPanelDetailPlacement`; the window only

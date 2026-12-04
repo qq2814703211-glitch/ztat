@@ -194,14 +194,24 @@ enum MediaVideoTargetEncoder {
 
         let semaphore = DispatchSemaphore(value: 0)
         writer.finishWriting { semaphore.signal() }
+        // The 50 ms slice only decides how often cancellation is noticed; a
+        // `finishWriting` completion that never fires would spin here forever.
+        let deadline = Date(timeIntervalSinceNow: finishDeadline)
         while semaphore.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
             if isCancelled() {
                 writer.cancelWriting()
                 throw EncodeError.cancelled
             }
+            if Date() >= deadline {
+                writer.cancelWriting()
+                throw EncodeError.failed("Video finalisation did not answer within \(Int(finishDeadline))s.")
+            }
         }
         guard writer.status == .completed else { throw writeFailure(writer) }
     }
+
+    /// Ceiling on how long `finishWriting` may hold its caller.
+    private static let finishDeadline: TimeInterval = 120
 
     private static func writeFailure(_ writer: AVAssetWriter) -> EncodeError {
         .failed(writer.error?.localizedDescription ?? "Video could not be encoded.")

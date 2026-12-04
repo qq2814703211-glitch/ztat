@@ -4,10 +4,24 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import os
 
 /// One session's window list. Capture IDs before asking Accessibility, then
 /// fetch their metadata beside the AX batch. Both answers can be read again.
 final class WindowServerWindowList {
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "vorssaint",
+                                    category: "window-enumerator")
+
+    /// Ceiling on how long a caller waits for the window server's answer.
+    ///
+    /// The capture itself is two window-server calls that normally return in
+    /// milliseconds. A 10 ms retry slice is not a deadline: a capture that
+    /// never completes would keep the loop spinning forever, and the Dock
+    /// preview path reaches this wait from the main queue. Past this ceiling
+    /// the caller is released with no list, which every caller already
+    /// handles, and the reason is logged.
+    private static let captureBudget: TimeInterval = 2.0
+
     private let lock = NSLock()
     private var windowInfo: [[String: Any]] = []
     private let identifiersCaptured = DispatchGroup()
@@ -67,10 +81,18 @@ final class WindowServerWindowList {
         return lock.withLock { windowInfo }
     }
 
+    /// Waits for `group` with both a cancellation check and a wall-clock
+    /// ceiling. The slice only bounds how often cancellation is noticed; the
+    /// deadline is what actually ends the wait.
     private func wait(for group: DispatchGroup, isCancelled: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: Self.captureBudget)
         while !isCancelled() {
             if group.wait(timeout: .now() + .milliseconds(10)) == .success {
                 return !isCancelled()
+            }
+            if Date() >= deadline {
+                Self.log.error("window-server capture did not answer within \(Self.captureBudget, privacy: .public)s; giving up on it")
+                return false
             }
         }
         return false
@@ -611,6 +633,16 @@ enum WindowEnumerator {
         listWindows(for: pid, maximumCount: maximumCount,
                     currentSpaceOnly: UserDefaults.standard.bool(forKey: DefaultsKey.dockPreviewCurrentSpaceOnly),
                     marksHiddenSpaces: true)
+    }
+
+    /// Same scope, walked from a snapshot the caller took on the main queue.
+    /// Lets Dock Preview read its list off the main thread.
+    static func listWindowsForDockPreview(for pid: pid_t, maximumCount: Int = 12,
+                                          snapshot: Snapshot) -> [SwitcherItem] {
+        listWindows(for: pid, maximumCount: maximumCount,
+                    currentSpaceOnly: UserDefaults.standard.bool(forKey: DefaultsKey.dockPreviewCurrentSpaceOnly),
+                    marksHiddenSpaces: true,
+                    snapshot: snapshot)
     }
 
     /// A desktop can change after enumeration, including between pinned refreshes.

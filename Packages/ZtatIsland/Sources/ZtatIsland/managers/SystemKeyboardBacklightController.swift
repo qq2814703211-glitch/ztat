@@ -31,6 +31,17 @@ final class SystemKeyboardBacklightController {
     private let notificationCenter = NotificationCenter.default
     private var isRunning = false
 
+    /// Last level this controller read or set.
+    ///
+    /// Reading the real level shells out to `corebrightnessdiag status-info`
+    /// and blocks until the child exits, which is why every read below already
+    /// runs on `workerQueue`. `currentLevel` is called from the media-key path
+    /// on the main thread, so it returns this cached value instead of shelling
+    /// out there. Updated on every read and every set, so it stays in step with
+    /// what the hardware was last told.
+    private var lastKnownLevel: Float = 0
+    private let levelLock = NSLock()
+
     private init() {}
 
     func start() {
@@ -51,10 +62,12 @@ final class SystemKeyboardBacklightController {
 
     func setLevel(_ value: Float) {
         let clamped = max(0, min(1, value))
+        storeLevel(clamped)
         workerQueue.async {
             do {
                 try KeyboardBrightnessSensor.setLevel(clamped)
                 let level = (try? KeyboardBrightnessSensor.currentLevel()) ?? clamped
+                self.storeLevel(level)
                 self.emitChange(level: level)
             } catch {
                 NSLog("⚠️ Failed to set keyboard backlight: \(error)")
@@ -62,13 +75,23 @@ final class SystemKeyboardBacklightController {
         }
     }
 
+    /// The last level read from or written to the hardware. Never blocks.
     var currentLevel: Float {
-        (try? KeyboardBrightnessSensor.currentLevel()) ?? 0
+        levelLock.lock()
+        defer { levelLock.unlock() }
+        return lastKnownLevel
+    }
+
+    private func storeLevel(_ level: Float) {
+        levelLock.lock()
+        lastKnownLevel = level
+        levelLock.unlock()
     }
 
     private func notifyCurrentLevel() {
         workerQueue.async {
             let level = (try? KeyboardBrightnessSensor.currentLevel()) ?? 0
+            self.storeLevel(level)
             self.emitChange(level: level)
         }
     }

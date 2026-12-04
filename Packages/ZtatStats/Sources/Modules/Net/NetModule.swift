@@ -231,8 +231,14 @@ public class Network: Module {
         }
         
         self.settingsView.callback = { [weak self] in
-            self?.usageReader?.getDetails()
-            self?.usageReader?.read()
+            // Settings controls fire on the main thread. `getDetails` is a
+            // synchronous interface/DNS read and `read()` shells out to
+            // `nettop` with a 5 s ceiling in the per-process mode, so both
+            // run off the queue that services the settings window.
+            DispatchQueue.global(qos: .background).async {
+                self?.usageReader?.getDetails()
+                self?.usageReader?.read()
+            }
         }
         self.settingsView.usageResetCallback = { [weak self] in
             self?.setUsageReset()

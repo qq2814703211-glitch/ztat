@@ -863,29 +863,16 @@ internal class WidgetLabelView: NSView {
     }
 }
 
+/// Ceiling for the convenience overload below.
+///
+/// `readDataToEndOfFile()` returns when the child closes stdout, which never
+/// happens if the child hangs. `diskutil` and `system_profiler` normally answer
+/// in well under a second; 30 s is far past any legitimate run and still ends
+/// the wait instead of parking the calling thread forever.
+private let defaultProcessTimeout: TimeInterval = 30
+
 public func process(path: String, arguments: [String]) -> String? {
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: path)
-    task.arguments = arguments
-    
-    let outputPipe = Pipe()
-    defer {
-        outputPipe.fileHandleForReading.closeFile()
-    }
-    task.standardOutput = outputPipe
-    
-    do {
-        try task.run()
-    } catch let error {
-        debug("system_profiler SPMemoryDataType: \(error.localizedDescription)")
-        return nil
-    }
-    
-    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-    let output = String(data: outputData, encoding: .utf8)
-    guard let output, !output.isEmpty else { return nil }
-    
-    return output
+    process(path: path, arguments: arguments, environment: nil, timeout: defaultProcessTimeout)
 }
 
 public func process(path: String, arguments: [String], environment: [String: String]? = nil, timeout: TimeInterval) -> String? {

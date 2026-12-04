@@ -1044,6 +1044,15 @@ final class MediaService: ObservableObject {
         }
     }
 
+    /// How long a bridged async operation may hold its caller before the
+    /// caller gives up.
+    ///
+    /// The 50 ms slice only decides how often cancellation is noticed. Without
+    /// a ceiling a completion that never fires would spin here forever, and
+    /// this runs on the media queue — a stuck spin would park that queue's
+    /// worker permanently and starve every later operation behind it.
+    private static let bridgeDeadline: TimeInterval = 120
+
     private func generateCGImage(from generator: AVAssetImageGenerator,
                                  at time: CMTime,
                                  token: MediaCancellationToken) throws -> CGImage {
@@ -1059,10 +1068,15 @@ final class MediaService: ObservableObject {
             semaphore.signal()
         }
 
+        let deadline = Date(timeIntervalSinceNow: Self.bridgeDeadline)
         while semaphore.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
             if token.isCancelled {
                 generator.cancelAllCGImageGeneration()
                 throw MediaFailureBox(.cancelled)
+            }
+            if Date() >= deadline {
+                generator.cancelAllCGImageGeneration()
+                throw MediaFailureBox(.failed("Video frame generation did not answer within \(Int(Self.bridgeDeadline))s."))
             }
         }
         try checkCancellation(token)
@@ -1086,10 +1100,15 @@ final class MediaService: ObservableObject {
             semaphore.signal()
         }
 
+        let deadline = Date(timeIntervalSinceNow: Self.bridgeDeadline)
         while semaphore.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
             if token.isCancelled {
                 task.cancel()
                 throw MediaFailureBox(.cancelled)
+            }
+            if Date() >= deadline {
+                task.cancel()
+                throw MediaFailureBox(.failed("Video metadata did not answer within \(Int(Self.bridgeDeadline))s."))
             }
         }
         try checkCancellation(token)

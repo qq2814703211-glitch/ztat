@@ -109,7 +109,12 @@ public class Bluetooth: Module {
         }
         
         self.settingsView.callback = { [weak self] in
-            self?.devicesReader?.read()
+            // Settings controls fire on the main thread. This read shells out
+            // to `system_profiler` with a 10 s ceiling, so it must not run on
+            // the queue that is servicing the settings window.
+            DispatchQueue.global(qos: .background).async {
+                self?.devicesReader?.read()
+            }
         }
         
         self.setReaders([self.devicesReader])
