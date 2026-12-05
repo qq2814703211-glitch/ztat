@@ -40,6 +40,11 @@ final class SystemKeyboardBacklightController {
     /// out there. Updated on every read and every set, so it stays in step with
     /// what the hardware was last told.
     private var lastKnownLevel: Float = 0
+    /// Whether `lastKnownLevel` came from the hardware yet. Until a real read
+    /// lands it holds its default, which is not a level the keyboard has: a
+    /// relative adjustment computed from it would write an absolute value the
+    /// user never asked for.
+    private var hasLevelReading = false
     private let levelLock = NSLock()
 
     private init() {}
@@ -55,14 +60,42 @@ final class SystemKeyboardBacklightController {
         isRunning = false
     }
 
+    /// Steps the brightness by `delta`, relative to what the keyboard is
+    /// actually at.
+    ///
+    /// The base must be a real level. Before the first hardware reading the
+    /// cache still holds its default, which is not a level the keyboard has —
+    /// computing `default + delta` from it would write an absolute value the
+    /// user never asked for. So an unprimed cache forces a real read first; a
+    /// read that fails skips the step rather than writing a guess.
     func adjust(by delta: Float) {
-        let target = currentLevel + delta
-        setLevel(target)
+        workerQueue.async {
+            let base: Float
+            if let cached = self.primedLevel() {
+                base = cached
+            } else if let read = self.readHardwareLevel() {
+                base = read
+            } else {
+                NSLog("⚠️ Keyboard backlight adjustment skipped: no hardware level reading")
+                return
+            }
+            let target = max(0, min(1, base + delta))
+            do {
+                try KeyboardBrightnessSensor.setLevel(target)
+                let level = self.readHardwareLevel() ?? target
+                self.storeLevel(level)
+                self.emitChange(level: level)
+            } catch {
+                // The write failed, so the hardware is still at `base`.
+                self.storeLevel(base)
+                NSLog("⚠️ Failed to set keyboard backlight: \(error)")
+            }
+        }
     }
 
     func setLevel(_ value: Float) {
         let clamped = max(0, min(1, value))
-        storeLevel(clamped)
+        storeLevel(clamped, fromHardware: false)
         workerQueue.async {
             do {
                 try KeyboardBrightnessSensor.setLevel(clamped)
@@ -82,16 +115,33 @@ final class SystemKeyboardBacklightController {
         return lastKnownLevel
     }
 
-    private func storeLevel(_ level: Float) {
+    /// The cached level, but only once a hardware reading has landed. Nil means
+    /// the cache is still holding its default and must not be used as a base.
+    private func primedLevel() -> Float? {
+        levelLock.lock()
+        defer { levelLock.unlock() }
+        return hasLevelReading ? lastKnownLevel : nil
+    }
+
+    /// A real hardware read, on the calling (worker) queue.
+    private func readHardwareLevel() -> Float? {
+        guard let level = try? KeyboardBrightnessSensor.currentLevel() else { return nil }
+        storeLevel(level)
+        return level
+    }
+
+    private func storeLevel(_ level: Float, fromHardware: Bool = true) {
         levelLock.lock()
         lastKnownLevel = level
+        if fromHardware { hasLevelReading = true }
         levelLock.unlock()
     }
 
     private func notifyCurrentLevel() {
         workerQueue.async {
-            let level = (try? KeyboardBrightnessSensor.currentLevel()) ?? 0
-            self.storeLevel(level)
+            // A failed read is not a level: leave the cache untouched rather
+            // than filing 0 as one.
+            guard let level = self.readHardwareLevel() else { return }
             self.emitChange(level: level)
         }
     }

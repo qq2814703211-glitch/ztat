@@ -6,6 +6,9 @@ import ApplicationServices
 import Combine
 import CoreGraphics
 import SwiftUI
+import os
+
+private let dockPreviewLog = Logger(subsystem: "dev.ztat.app", category: "DockPreview")
 
 @discardableResult
 private func requestDockPreviewApplicationQuit(_ item: SwitcherItem) -> Bool {
@@ -25,6 +28,26 @@ private let dockPreviewEnumerationQueue = DispatchQueue(
     label: "dev.ztat.toolbox.dock-preview.enumeration",
     qos: .userInitiated
 )
+
+/// The read a Dock Preview walk is still wanted for, readable from the
+/// enumeration queue.
+///
+/// The queue is serial, so a walk that the cursor has already left would still
+/// hold the next one behind it for its whole duration. Stamping the wanted
+/// token here lets the queued walk notice and stop at its next check instead
+/// of finishing work whose answer will be dropped anyway.
+private final class DockPreviewWantedToken {
+    private let lock = NSLock()
+    private var current: UUID?
+
+    func set(_ token: UUID?) {
+        lock.withLock { current = token }
+    }
+
+    func matches(_ token: UUID) -> Bool {
+        lock.withLock { current == token }
+    }
+}
 
 final class DockPreviewService: ObservableObject {
     static let shared = DockPreviewService()
@@ -56,6 +79,8 @@ final class DockPreviewService: ObservableObject {
     /// when the list lands or when the hover is cancelled, so a late answer
     /// never opens a panel the user has already left.
     private var pendingOpen: PendingOpen?
+    /// Which read the enumeration queue should still spend time on.
+    private let wantedRead = DockPreviewWantedToken()
     private var pendingHide: DispatchWorkItem?
     private var previewCaptureTask: Task<Void, Never>?
     private var lastMoveSampledAt: TimeInterval = 0
@@ -714,11 +739,17 @@ final class DockPreviewService: ObservableObject {
         let snapshot = WindowEnumerator.snapshot()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.pendingHover?.token == token else { return }
+            self.pendingHover?.prefetchInFlight = true
+            self.wantedRead.set(token)
             dockPreviewEnumerationQueue.async { [weak self] in
-                let list = Self.previewableWindows(for: pid, snapshot: snapshot)
+                guard let self else { return }
+                let list = Self.previewableWindows(for: pid,
+                                                   snapshot: snapshot,
+                                                   isCancelled: { !self.wantedRead.matches(token) })
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.pendingHover?.token == token else { return }
-                    self.pendingHover?.windows = list
+                    self.pendingHover?.prefetchInFlight = false
+                    self.applyPrefetchedWindows(list, token: token)
                 }
             }
         }
@@ -727,13 +758,46 @@ final class DockPreviewService: ObservableObject {
                                       execute: work)
     }
 
+    /// Files a prefetch's answer and, when the open timer already fired
+    /// against it, opens from that same answer instead of reading again.
+    private func applyPrefetchedWindows(_ list: WindowEnumerator.DockPreviewWindowList, token: UUID) {
+        guard let hover = pendingHover, hover.token == token else { return }
+        switch list {
+        case .windows(let windows):
+            pendingHover?.windows = windows
+        case .empty:
+            // A read that succeeded and found nothing is an app with no
+            // windows, not a failed read: the open path ends the session for it.
+            pendingHover?.windows = []
+        case .unavailable(let reason):
+            // Never pass a failed read off as "no windows".
+            dockPreviewLog.error("dock preview prefetch unavailable for pid \(hover.app.processIdentifier, privacy: .public): \(reason, privacy: .public)")
+            pendingHover?.openWhenReady = false
+            pendingHover?.openHit = nil
+            return
+        }
+        guard hover.openWhenReady, let hit = hover.openHit else { return }
+        pendingHover?.openWhenReady = false
+        pendingHover?.openHit = nil
+        beginSession(hit)
+    }
+
     private static func previewableWindows(for pid: pid_t,
-                                           snapshot: WindowEnumerator.Snapshot) -> [SwitcherItem] {
-        let windows = WindowEnumerator.listWindowsForDockPreview(for: pid, maximumCount: 12, snapshot: snapshot)
-            .filter { $0.windowID != nil }
+                                           snapshot: WindowEnumerator.Snapshot,
+                                           isCancelled: @escaping () -> Bool = { false }) -> WindowEnumerator.DockPreviewWindowList {
+        let result = WindowEnumerator.dockPreviewWindowList(for: pid, maximumCount: 12,
+                                                            snapshot: snapshot,
+                                                            isCancelled: isCancelled)
         let order = DockPreviewWindowOrder.fromDefaults(
             orderByCreation: UserDefaults.standard.bool(forKey: DefaultsKey.dockPreviewOrderByCreation))
-        return DockPreviewSupport.orderedWindows(windows, order: order)
+        switch result {
+        case .windows(let windows):
+            return .windows(DockPreviewSupport.orderedWindows(windows.filter { $0.windowID != nil }, order: order))
+        case .empty:
+            return .empty
+        case .unavailable(let reason):
+            return .unavailable(reason: reason)
+        }
     }
 
     private func beginHoverIfStillValid(token: UUID, initialHit: DockHit) {
@@ -762,24 +826,51 @@ final class DockPreviewService: ObservableObject {
             openSession(hit, windows: prefetched)
             return
         }
-        // No prefetched list: read one, off the main queue. Reading it here
+        // The hover's own reading is already on the enumeration queue. Hand
+        // this open to it instead of queueing a second walk of the same app
+        // behind it: the queue is serial, so a second walk would only make the
+        // user wait for the same answer twice.
+        if let hover = pendingHover,
+           hover.app.processIdentifier == hit.app.processIdentifier,
+           hover.prefetchInFlight {
+            pendingHover?.openWhenReady = true
+            pendingHover?.openHit = hit
+            return
+        }
+        // No reading at all: read one, off the main queue. Reading it here
         // would put window-server and Accessibility round trips on the queue
         // that is servicing the hover, and a slow app would hold every other
         // event behind it.
         guard pendingOpen == nil else { return }
         let token = UUID()
         pendingOpen = PendingOpen(token: token, pid: hit.app.processIdentifier)
+        wantedRead.set(token)
         let snapshot = WindowEnumerator.snapshot()
         let pid = hit.app.processIdentifier
         dockPreviewEnumerationQueue.async { [weak self] in
-            let list = Self.previewableWindows(for: pid, snapshot: snapshot)
+            guard let self else { return }
+            let list = Self.previewableWindows(for: pid,
+                                               snapshot: snapshot,
+                                               isCancelled: { !self.wantedRead.matches(token) })
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.pendingOpen?.token == token else { return }
                 self.pendingOpen = nil
                 guard !(self.isPinned && self.isVisible) else { return }
-                self.cancelPendingHover()
-                self.cancelPendingHide()
-                self.openSession(hit, windows: list)
+                switch list {
+                case .windows(let windows):
+                    self.cancelPendingHover()
+                    self.cancelPendingHide()
+                    self.openSession(hit, windows: windows)
+                case .empty:
+                    // Read succeeded, app has no windows: nothing to show.
+                    self.cancelPendingHover()
+                    if self.isVisible { self.endSession() }
+                case .unavailable(let reason):
+                    // A failed read must not open an empty panel, and must not
+                    // be mistaken for an app that closed its windows.
+                    dockPreviewLog.error("dock preview open unavailable for pid \(pid, privacy: .public): \(reason, privacy: .public)")
+                    self.cancelPendingHover()
+                }
             }
         }
     }
@@ -865,6 +956,10 @@ final class DockPreviewService: ObservableObject {
         pendingHover?.prefetchWorkItem?.cancel()
         pendingHover = nil
         pendingOpen = nil
+        // Nothing on the enumeration queue is wanted any more: a walk still
+        // running stops at its next check rather than finishing for a hover
+        // that has moved on.
+        wantedRead.set(nil)
     }
 
     private func cancelPendingHide() {
@@ -950,21 +1045,27 @@ final class DockPreviewService: ObservableObject {
         // services the Dock.
         let snapshot = WindowEnumerator.snapshot()
         dockPreviewEnumerationQueue.async { [weak self] in
-            let refreshed = WindowEnumerator.listWindows(for: item.pid, maximumCount: 12, snapshot: snapshot)
+            let result = WindowEnumerator.windowList(for: item.pid, maximumCount: 12, snapshot: snapshot)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.finishClosing(item, windowID: windowID, attempt: attempt, refreshed: refreshed)
+                self.finishClosing(item, windowID: windowID, attempt: attempt, refreshed: result)
             }
         }
     }
 
     private func finishClosing(_ item: SwitcherItem, windowID: CGWindowID,
-                               attempt: Int, refreshed: [SwitcherItem]) {
+                               attempt: Int, refreshed: WindowEnumerator.WindowList) {
         guard isVisible,
               currentSessionPID == item.pid,
               windows.contains(where: { $0.windowID == windowID })
         else { return }
-        guard !refreshed.contains(where: { $0.windowID == windowID }) else {
+        guard !refreshed.captureTimedOut else {
+            // The read never answered. That is not proof the window closed, so
+            // the entry stays and a later confirmation may still remove it.
+            dockPreviewLog.error("dock preview close confirmation unavailable for pid \(item.pid, privacy: .public): window-server capture timed out")
+            return
+        }
+        guard !refreshed.items.contains(where: { $0.windowID == windowID }) else {
             guard attempt < 2 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.finishClosing(item, windowID: windowID, attempt: attempt + 1)
@@ -1551,6 +1652,16 @@ private struct PendingHover {
     /// with the hover it belongs to.
     var prefetchWorkItem: DispatchWorkItem?
     var windows: [SwitcherItem]?
+    /// True while the reading above is on the enumeration queue. `windows`
+    /// alone cannot say this: nil means both "not started" and "under way",
+    /// and reading it as "no reading" is what made a slow prefetch queue a
+    /// second walk of the same app behind the first.
+    var prefetchInFlight = false
+    /// Set when the open timer fires while that reading is still in flight.
+    /// The reading opens the panel itself when it lands, so one hover runs at
+    /// most one walk on the enumeration queue.
+    var openWhenReady = false
+    var openHit: DockHit?
 }
 
 /// A hover whose window list is being read off the main queue.
@@ -1778,19 +1889,42 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
         let snapshot = WindowEnumerator.snapshot()
         let appPID = appPID
         dockPreviewEnumerationQueue.async { [weak self] in
-            let refreshed = DockPreviewSupport.orderedWindows(
-                WindowEnumerator.listWindowsForDockPreview(for: appPID,
-                                                           maximumCount: Self.maximumWindowCount,
-                                                           snapshot: snapshot)
-                    .filter { $0.windowID != nil },
-                order: DockPreviewWindowOrder.fromDefaults(
-                    orderByCreation: UserDefaults.standard.bool(
-                        forKey: DefaultsKey.dockPreviewOrderByCreation)))
+            let result = WindowEnumerator.dockPreviewWindowList(for: appPID,
+                                                               maximumCount: Self.maximumWindowCount,
+                                                               snapshot: snapshot)
+            let refreshed: WindowEnumerator.DockPreviewWindowList
+            switch result {
+            case .windows(let windows):
+                refreshed = .windows(DockPreviewSupport.orderedWindows(
+                    windows.filter { $0.windowID != nil },
+                    order: DockPreviewWindowOrder.fromDefaults(
+                        orderByCreation: UserDefaults.standard.bool(
+                            forKey: DefaultsKey.dockPreviewOrderByCreation))))
+            case .empty, .unavailable:
+                refreshed = result
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.refreshInFlight = false
                 self.applyRefreshedWindows(refreshed)
             }
+        }
+    }
+
+    private func applyRefreshedWindows(_ refreshed: WindowEnumerator.DockPreviewWindowList) {
+        switch refreshed {
+        case .unavailable(let reason):
+            // A read that gave up is not an app that closed its windows. Keep
+            // the panel and its list exactly as they are and try again on the
+            // next tick.
+            dockPreviewLog.error("pinned dock preview refresh unavailable for pid \(self.appPID, privacy: .public): \(reason, privacy: .public)")
+            return
+        case .empty:
+            // Read succeeded, the app really has no windows left.
+            closePreviewPanel()
+            return
+        case .windows(let list):
+            applyRefreshedWindows(list)
         }
     }
 
@@ -1854,18 +1988,23 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
 
         let snapshot = WindowEnumerator.snapshot()
         dockPreviewEnumerationQueue.async { [weak self] in
-            let refreshed = WindowEnumerator.listWindows(for: item.pid, maximumCount: 12, snapshot: snapshot)
+            let result = WindowEnumerator.windowList(for: item.pid, maximumCount: 12, snapshot: snapshot)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.finishClosing(item, windowID: windowID, attempt: attempt, refreshed: refreshed)
+                self.finishClosing(item, windowID: windowID, attempt: attempt, refreshed: result)
             }
         }
     }
 
     private func finishClosing(_ item: SwitcherItem, windowID: CGWindowID,
-                               attempt: Int, refreshed: [SwitcherItem]) {
+                               attempt: Int, refreshed: WindowEnumerator.WindowList) {
         guard windows.contains(where: { $0.windowID == windowID }) else { return }
-        guard !refreshed.contains(where: { $0.windowID == windowID }) else {
+        guard !refreshed.captureTimedOut else {
+            // The read never answered, so the window cannot be called closed.
+            dockPreviewLog.error("pinned dock preview close confirmation unavailable for pid \(item.pid, privacy: .public): window-server capture timed out")
+            return
+        }
+        guard !refreshed.items.contains(where: { $0.windowID == windowID }) else {
             guard attempt < 2 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.finishClosing(item, windowID: windowID, attempt: attempt + 1)

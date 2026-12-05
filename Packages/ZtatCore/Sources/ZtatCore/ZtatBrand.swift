@@ -13,7 +13,7 @@ public enum ZtatBrand {
     public static let powerGuardDefaultsPrefix = "ztat.powerGuard."
     public static let islandDefaultsSuite = "dev.ztat.app.island"
     public static let cleanerDefaultsSuite = "dev.ztat.app.cleaner"
-    public static let version = "1.1.2"
+    public static let version = "1.1.3"
     public static let buildNumber = "1"
     public static let hubPanelWidth: CGFloat = 356
 

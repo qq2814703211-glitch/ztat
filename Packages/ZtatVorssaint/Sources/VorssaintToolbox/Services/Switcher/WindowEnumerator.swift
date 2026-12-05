@@ -24,6 +24,10 @@ final class WindowServerWindowList {
 
     private let lock = NSLock()
     private var windowInfo: [[String: Any]] = []
+    /// True once a wait gave up on the window server's answer. A caller that
+    /// would otherwise read the empty list as "this app has no windows" has to
+    /// ask, because a capture that never answered is not an empty desktop.
+    private var captureDidTimeOut = false
     private let identifiersCaptured = DispatchGroup()
     private let captured = DispatchGroup()
     /// Focus-history revision sampled before this capture's window-server query.
@@ -76,6 +80,11 @@ final class WindowServerWindowList {
         wait(for: identifiersCaptured, isCancelled: isCancelled)
     }
 
+    /// Whether the wait above ended on its ceiling rather than on an answer.
+    var didTimeOut: Bool {
+        lock.withLock { captureDidTimeOut }
+    }
+
     func take(isCancelled: () -> Bool = { false }) -> [[String: Any]]? {
         guard wait(for: captured, isCancelled: isCancelled) else { return nil }
         return lock.withLock { windowInfo }
@@ -92,6 +101,7 @@ final class WindowServerWindowList {
             }
             if Date() >= deadline {
                 Self.log.error("window-server capture did not answer within \(Self.captureBudget, privacy: .public)s; giving up on it")
+                lock.withLock { captureDidTimeOut = true }
                 return false
             }
         }
@@ -130,6 +140,24 @@ enum WindowEnumerator {
         var rejectedWindowIDs: Set<CGWindowID> = []
         var focusedWindowIDsByOwner: [pid_t: CGWindowID] = [:]
         var accessibilityElements: [CGWindowID: AXUIElement] = [:]
+        /// Set when the window-server capture gave up on its ceiling. An empty
+        /// `items` with this set means "could not read", not "no windows": the
+        /// close confirmations and the pinned refresh must not treat the two
+        /// alike.
+        var captureTimedOut: Bool = false
+    }
+
+    /// What a Dock Preview read found.
+    ///
+    /// A capture that gave up on its ceiling used to come back as an empty
+    /// list, which every consumer read as "this app has no windows": the
+    /// pinned panel closed itself and the close confirmations reported the
+    /// window gone. The three cases stay apart here so a failed read cannot
+    /// pass for an empty desktop.
+    enum DockPreviewWindowList {
+        case windows([SwitcherItem])
+        case empty
+        case unavailable(reason: String)
     }
 
     struct AppSnapshot: Sendable {
@@ -645,6 +673,21 @@ enum WindowEnumerator {
                     snapshot: snapshot)
     }
 
+    /// The Dock Preview read, keeping "no windows" and "could not read" apart.
+    static func dockPreviewWindowList(for pid: pid_t, maximumCount: Int = 12,
+                                      snapshot: Snapshot,
+                                      isCancelled: @escaping () -> Bool = { false }) -> DockPreviewWindowList {
+        let list = windowList(for: pid, maximumCount: maximumCount,
+                              currentSpaceOnly: UserDefaults.standard.bool(forKey: DefaultsKey.dockPreviewCurrentSpaceOnly),
+                              marksHiddenSpaces: true,
+                              snapshot: snapshot,
+                              isCancelled: isCancelled)
+        guard !list.captureTimedOut else {
+            return .unavailable(reason: "window-server capture timed out")
+        }
+        return list.items.isEmpty ? .empty : .windows(list.items)
+    }
+
     /// A desktop can change after enumeration, including between pinned refreshes.
     static func dockPreviewMayActivate(_ item: SwitcherItem) -> Bool {
         guard UserDefaults.standard.bool(forKey: DefaultsKey.dockPreviewCurrentSpaceOnly),
@@ -666,6 +709,19 @@ enum WindowEnumerator {
                             currentSpaceOnly: Bool = false,
                             marksHiddenSpaces: Bool = false,
                             snapshot: Snapshot) -> [SwitcherItem] {
+        windowList(for: pid, maximumCount: maximumCount,
+                   currentSpaceOnly: currentSpaceOnly,
+                   marksHiddenSpaces: marksHiddenSpaces,
+                   snapshot: snapshot).items
+    }
+
+    /// The same walk, keeping the flags its callers need to tell a read that
+    /// found nothing from one that never answered.
+    static func windowList(for pid: pid_t, maximumCount: Int = 12,
+                           currentSpaceOnly: Bool = false,
+                           marksHiddenSpaces: Bool = false,
+                           snapshot: Snapshot,
+                           isCancelled: @escaping () -> Bool = { false }) -> WindowList {
         // An entry for the app itself belongs to the switcher alone. A
         // Dock preview is opened by pointing at one app's icon,
         // so a card naming that app says nothing the pointer did not, and
@@ -681,7 +737,8 @@ enum WindowEnumerator {
                     preservingGroupedWindows: false,
                     currentSpaceOnly: currentSpaceOnly,
                     marksHiddenSpaces: marksHiddenSpaces && !currentSpaceOnly,
-                    snapshot: snapshot).items
+                    snapshot: snapshot,
+                    isCancelled: isCancelled)
     }
 
     private static func listWindows(filterPID: pid_t?,
@@ -733,7 +790,7 @@ enum WindowEnumerator {
         var prefetch = sourcePrefetch
         defer { prefetch?.abandon() }
         guard let raw = capture.take(isCancelled: isCancelled) else {
-            return WindowList(items: [], sourceItems: [])
+            return WindowList(items: [], sourceItems: [], captureTimedOut: capture.didTimeOut)
         }
         let windowServerSnapshot = SwitcherWindowServerSnapshot(
             windowInfo: raw, capturesActivationBaseline: sourcePID != nil || remembersWindows)

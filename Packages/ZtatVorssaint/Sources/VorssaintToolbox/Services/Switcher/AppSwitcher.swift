@@ -7,6 +7,9 @@ import Carbon.HIToolbox
 import Combine
 import CoreGraphics
 import SwiftUI
+import os
+
+private let closeConfirmationLog = Logger(subsystem: "dev.ztat.app", category: "SwitcherCloseConfirmation")
 
 private struct SwitcherSourceContext {
     let itemID: String?
@@ -1988,28 +1991,35 @@ final class AppSwitcher: ObservableObject {
         // main and come back with the answer.
         let snapshot = WindowEnumerator.snapshot()
         frontAppReadQueue.async { [weak self] in
-            let refreshed = WindowEnumerator.listWindows(for: pid, maximumCount: 64, snapshot: snapshot)
+            let result = WindowEnumerator.windowList(for: pid, maximumCount: 64, snapshot: snapshot)
             DispatchQueue.main.async { [weak self] in
                 self?.applyClosingConfirmation(itemID: itemID,
                                                windowID: windowID,
                                                pid: pid,
                                                attempt: attempt,
                                                generation: generation,
-                                               refreshed: refreshed)
+                                               refreshed: result)
             }
         }
     }
 
     private func applyClosingConfirmation(itemID: String, windowID: CGWindowID, pid: pid_t,
                                           attempt: Int, generation: UInt64,
-                                          refreshed: [SwitcherItem]) {
+                                          refreshed: WindowEnumerator.WindowList) {
         guard sessionActive,
               routeLock.withLock({ sessionStartGeneration == generation }) else { return }
         guard sessionItems.contains(where: { $0.id == itemID }) else {
             finishTrackingClose(itemID: itemID)
             return
         }
-        guard !refreshed.contains(where: { $0.windowID == windowID }) else {
+        guard !refreshed.captureTimedOut else {
+            // The confirmation walk never answered. That is not evidence the
+            // window closed, so the entry stays and the pending commit keeps
+            // waiting rather than releasing on a read that failed.
+            closeConfirmationLog.error("switcher close confirmation unavailable for pid \(pid, privacy: .public): window-server capture timed out")
+            return
+        }
+        guard !refreshed.items.contains(where: { $0.windowID == windowID }) else {
             // Still there after the retries: the app kept it, so it is a
             // normal entry again and the release may raise it.
             guard attempt < 2 else {
