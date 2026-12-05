@@ -2014,9 +2014,24 @@ final class AppSwitcher: ObservableObject {
         }
         guard !refreshed.captureTimedOut else {
             // The confirmation walk never answered. That is not evidence the
-            // window closed, so the entry stays and the pending commit keeps
-            // waiting rather than releasing on a read that failed.
-            closeConfirmationLog.error("switcher close confirmation unavailable for pid \(pid, privacy: .public): window-server capture timed out")
+            // window closed, so the entry stays — but waiting forever would
+            // leave the pending commit stuck, so a timed-out read spends the
+            // same retry budget as a window that is still there. When the
+            // budget runs out the entry is restored and the commit released
+            // rather than left waiting for a read that may never answer.
+            guard attempt < 2 else {
+                closeConfirmationLog.error("switcher close confirmation unavailable for pid \(pid, privacy: .public): window-server capture timed out after \(attempt, privacy: .public) retries; keeping the entry and releasing the pending commit")
+                finishTrackingClose(itemID: itemID)
+                return
+            }
+            closeConfirmationLog.error("switcher close confirmation unavailable for pid \(pid, privacy: .public): window-server capture timed out; retry \(attempt + 1, privacy: .public) of 2")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.finishClosingWindow(itemID: itemID,
+                                          windowID: windowID,
+                                          pid: pid,
+                                          attempt: attempt + 1,
+                                          generation: generation)
+            }
             return
         }
         guard !refreshed.items.contains(where: { $0.windowID == windowID }) else {

@@ -95,7 +95,6 @@ final class SystemKeyboardBacklightController {
 
     func setLevel(_ value: Float) {
         let clamped = max(0, min(1, value))
-        storeLevel(clamped, fromHardware: false)
         workerQueue.async {
             do {
                 try KeyboardBrightnessSensor.setLevel(clamped)
@@ -103,6 +102,13 @@ final class SystemKeyboardBacklightController {
                 self.storeLevel(level)
                 self.emitChange(level: level)
             } catch {
+                // The write failed, so the hardware is still where it was.
+                // Read that value back instead of leaving the requested level
+                // in the cache: a later relative step must start from what the
+                // keyboard is actually at, not from what this write wanted.
+                // No change notification here — the level the user sees did
+                // not move, and the read refreshes the cache either way.
+                _ = self.readHardwareLevel()
                 NSLog("⚠️ Failed to set keyboard backlight: \(error)")
             }
         }
@@ -130,10 +136,14 @@ final class SystemKeyboardBacklightController {
         return level
     }
 
-    private func storeLevel(_ level: Float, fromHardware: Bool = true) {
+    /// Records a level the hardware confirmed. Only real readings and writes
+    /// whose result was read back land here — a requested level that the
+    /// hardware never accepted must not, or the next relative step would
+    /// treat it as the base.
+    private func storeLevel(_ level: Float) {
         levelLock.lock()
         lastKnownLevel = level
-        if fromHardware { hasLevelReading = true }
+        hasLevelReading = true
         levelLock.unlock()
     }
 
