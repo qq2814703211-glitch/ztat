@@ -569,7 +569,11 @@ private struct ZtatToolboxQuickToolsContent: View {
                     ) {
                         ensureAvailable(.screenshot)
                         ZtatHostBridge.shared.dismissHubPanel()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                        // Wait for the panel to actually leave instead of
+                        // guessing how long its close takes.
+                        CapturePanelGate.run(
+                            whenOffScreen: { ZtatHostBridge.shared.isHubPanelOnScreen }
+                        ) {
                             ScreenshotService.shared.capture()
                         }
                     }

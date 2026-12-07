@@ -48,12 +48,34 @@ public struct StatsModuleSummary: Identifiable, Equatable, Sendable {
     }
 }
 
+/// What the settings sidebar lists for one stats module. Deliberately holds
+/// no live reading: the sidebar shows a name, an icon and an on/off dot, and
+/// anything else would rebuild the List on every tick of a live badge.
+public struct SidebarModule: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let symbolName: String
+    public let isEnabled: Bool
+
+    public init(id: String, displayName: String, symbolName: String, isEnabled: Bool) {
+        self.id = id
+        self.displayName = displayName
+        self.symbolName = symbolName
+        self.isEnabled = isEnabled
+    }
+}
+
 @MainActor
 public final class ZtatStatsHost: ObservableObject {
     public static let shared = ZtatStatsHost()
 
     @Published public private(set) var enabledModuleCount: Int = 0
     @Published public private(set) var moduleSummaries: [StatsModuleSummary] = []
+    /// The subset of `moduleSummaries` the settings sidebar renders. Live
+    /// badges change every second; this projection only changes when a module
+    /// is added, renamed, re-iconed or switched on or off, so the sidebar List
+    /// keeps its identity during a live read.
+    @Published public private(set) var sidebarModules: [SidebarModule] = []
     @Published public private(set) var isCombinedModulesEnabled: Bool = false
     @Published public private(set) var settingsRevision: Int = 0
 
@@ -523,6 +545,17 @@ public final class ZtatStatsHost: ObservableObject {
         }
         if self.moduleSummaries != summaries {
             self.moduleSummaries = summaries
+        }
+        // The settings sidebar lists modules by name, icon and on/off dot only.
+        // It must not be rebuilt once per second because a live badge (clock,
+        // network rate) changed: republishing here keeps that List's identity
+        // stable so a trackpad scroll is not interrupted under the pointer.
+        let sidebar = summaries.map { SidebarModule(id: $0.id,
+                                                    displayName: $0.displayName,
+                                                    symbolName: $0.symbolName,
+                                                    isEnabled: $0.isEnabled) }
+        if self.sidebarModules != sidebar {
+            self.sidebarModules = sidebar
         }
     }
 

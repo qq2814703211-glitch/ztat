@@ -22,6 +22,19 @@ final class WindowServerWindowList {
     /// handles, and the reason is logged.
     private static let captureBudget: TimeInterval = 2.0
 
+    /// How often a blocked wait re-checks cancellation. A session is torn
+    /// down by flipping `lifetime`, which no dispatch primitive can signal, so
+    /// the wait still has to look; 50 ms keeps a cancel responsive without the
+    /// two hundred wake-ups a 10 ms slice cost per capture.
+    private static let cancellationSlice: TimeInterval = 0.05
+
+    /// Signals a waiting capture from its own queue: telling the waiter must
+    /// never queue behind the two metadata operations it is waiting for.
+    private static let signalQueue = DispatchQueue(
+        label: "dev.ztat.toolbox.switcher.window-server-signal",
+        qos: .userInitiated,
+        attributes: .concurrent)
+
     private let lock = NSLock()
     private var windowInfo: [[String: Any]] = []
     /// True once a wait gave up on the window server's answer. A caller that
@@ -91,20 +104,31 @@ final class WindowServerWindowList {
     }
 
     /// Waits for `group` with both a cancellation check and a wall-clock
-    /// ceiling. The slice only bounds how often cancellation is noticed; the
-    /// deadline is what actually ends the wait.
+    /// ceiling.
+    ///
+    /// `DispatchGroup.wait` cannot be interrupted, so the block below used to
+    /// poll it every 10 ms: two hundred blocked syscalls per capture, which is
+    /// exactly the two-second spin the switcher's fallback poller produced
+    /// around the clock. The wait now parks on a semaphore the group signals,
+    /// and cancellation wakes it through the same semaphore instead of being
+    /// noticed only at the next slice.
     private func wait(for group: DispatchGroup, isCancelled: () -> Bool) -> Bool {
         let deadline = Date(timeIntervalSinceNow: Self.captureBudget)
+        let arrival = DispatchSemaphore(value: 0)
+        group.notify(queue: Self.signalQueue) { arrival.signal() }
         while !isCancelled() {
-            if group.wait(timeout: .now() + .milliseconds(10)) == .success {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            // Wake on the group's signal or on the cancellation slice,
+            // whichever comes first; the slice only bounds how late a cancel
+            // is noticed, not how long the capture may take.
+            if arrival.wait(timeout: .now() + min(remaining, Self.cancellationSlice)) == .success {
                 return !isCancelled()
             }
-            if Date() >= deadline {
-                Self.log.error("window-server capture did not answer within \(Self.captureBudget, privacy: .public)s; giving up on it")
-                lock.withLock { captureDidTimeOut = true }
-                return false
-            }
         }
+        if isCancelled() { return false }
+        Self.log.error("window-server capture did not answer within \(Self.captureBudget, privacy: .public)s; giving up on it")
+        lock.withLock { captureDidTimeOut = true }
         return false
     }
 }

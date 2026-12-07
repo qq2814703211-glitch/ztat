@@ -80,7 +80,7 @@ private struct RulerScrollMonitor: NSViewRepresentable {
         private func shouldHandle(_ event: NSEvent, view: NSView) -> Bool {
             guard lastEventTimestamp != event.timestamp else { return false }
             lastEventTimestamp = event.timestamp
-            guard isCursorOverView(view) else { return false }
+            guard isCursorOverView(view, event: event) else { return false }
 
             let deltaX = event.scrollingDeltaX
             let deltaY = event.scrollingDeltaY
@@ -92,8 +92,12 @@ private struct RulerScrollMonitor: NSViewRepresentable {
             return true
         }
 
-        private func isCursorOverView(_ view: NSView) -> Bool {
+        /// Whether the gesture belongs to this ruler. A local monitor sees the
+        /// whole app, so the cursor test alone could claim a scroll aimed at
+        /// another window that happens to sit under the same screen point.
+        private func isCursorOverView(_ view: NSView, event: NSEvent) -> Bool {
             guard let window = view.window else { return false }
+            guard event.window === window else { return false }
             let screenPoint = NSEvent.mouseLocation
             let windowPoint = window.convertPoint(fromScreen: screenPoint)
             let localPoint = view.convert(windowPoint, from: nil)

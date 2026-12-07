@@ -150,6 +150,10 @@ private struct TimeDigitWheel: View {
     @State private var hovering = false
     @State private var monitor: Any?
     @State private var accumulated: CGFloat = 0
+    /// The window this wheel is drawn in, resolved from its own NSView. A local
+    /// scroll monitor sees the whole app, so the wheel only claims an event
+    /// whose `window` is this one.
+    @State private var hostWindow: NSWindow?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -164,6 +168,7 @@ private struct TimeDigitWheel: View {
             neighbour(1)
         }
         .contentShape(Rectangle())
+        .background(HostWindowReader { hostWindow = $0 })
         .onHover { hovering = $0 }
         .focusable()
         .onKeyPress(.upArrow) { step(-1); return .handled }
@@ -202,9 +207,14 @@ private struct TimeDigitWheel: View {
     private func installMonitor() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            guard hovering else { return event }
-            // Momentum is ignored so a flick stops where the finger lifts.
-            guard event.momentumPhase.isEmpty else { return nil }
+            // Only events aimed at the window this wheel is drawn in. A local
+            // monitor sees every scroll in the app: without this the wheel
+            // would steal the settings sidebar's scroll while the pointer
+            // happens to rest on it in another window.
+            guard hovering, let hostWindow, event.window === hostWindow else { return event }
+            // Momentum keeps stepping, so a trackpad flick runs on instead of
+            // being swallowed: the previous guard returned nil for momentum,
+            // which dropped the whole gesture — including the sidebar's.
             // Trackpads report fine deltas; a mouse wheel reports whole notches.
             let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 8 : 1
             accumulated += event.scrollingDeltaY
@@ -215,6 +225,32 @@ private struct TimeDigitWheel: View {
                 accumulated += accumulated < 0 ? threshold : -threshold
             }
             return nil
+        }
+    }
+}
+
+/// Reports the `NSWindow` a SwiftUI view is drawn in. A local scroll monitor
+/// runs for the whole app, so a control that swallows a scroll needs to know
+/// which window the event came from — SwiftUI itself exposes no window.
+private struct HostWindowReader: NSViewRepresentable {
+    let onResolve: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = ResolvingView()
+        view.onResolve = onResolve
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? ResolvingView)?.onResolve = onResolve
+    }
+
+    private final class ResolvingView: NSView {
+        var onResolve: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onResolve?(window)
         }
     }
 }

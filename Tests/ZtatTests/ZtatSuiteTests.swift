@@ -356,6 +356,63 @@ struct ZtatVorssaintTests {
         #expect(ScreenshotSupport.quickPreviewPresentation(
             defaultAction: .copy, saved: false, copied: true, defaults: defaults) == .shown(dismissInterval: 5))
     }
+
+    /// A capture whose preview is off still has to say what it did. These
+    /// strings are the quiet path's only feedback, so every outcome the
+    /// capture can reach needs its own wording — and the wording must not be
+    /// empty in any language, or the HUD would show a blank capsule.
+    @Test("Screenshot confirmation strings cover every outcome and are never blank")
+    func screenshotConfirmationStrings() {
+        let languages: [VorssaintToolbox.AppLanguage] = [.zhHans, .zhTW, .zhHK, .enUS]
+        for language in languages {
+            #expect(!ScreenshotCaptureConfirmation.copied(for: language).isEmpty)
+            #expect(!ScreenshotCaptureConfirmation.saved(for: language).isEmpty)
+            #expect(!ScreenshotCaptureConfirmation.savedAndCopied(for: language).isEmpty)
+            #expect(!ScreenshotCaptureConfirmation.taken(for: language).isEmpty)
+        }
+        // The four outcomes must read differently; a shared string would make
+        // "saved" and "copied" indistinguishable.
+        let simplified: Set<String> = [
+            ScreenshotCaptureConfirmation.copied(for: .zhHans),
+            ScreenshotCaptureConfirmation.saved(for: .zhHans),
+            ScreenshotCaptureConfirmation.savedAndCopied(for: .zhHans),
+            ScreenshotCaptureConfirmation.taken(for: .zhHans),
+        ]
+        #expect(simplified.count == 4)
+    }
+
+    /// The panels that offer a screenshot used to wait a fixed 0.14/0.2/0.15
+    /// seconds for their own close animation. The gate replaces that guess with
+    /// the panel's real visibility: a panel already gone starts the capture at
+    /// once, and one still on screen holds it until it leaves.
+    @Test("CapturePanelGate captures immediately once the trigger panel is off screen")
+    @MainActor
+    func capturePanelGateWaitsForThePanelToLeave() async {
+        /// Shared state for the gate's closures. A plain local var cannot be
+        /// captured by them under strict concurrency.
+        final class Recorder {
+            var starts = 0
+            var checks = 0
+        }
+
+        // Already gone: capture on this very run loop turn, no delay at all.
+        let gone = Recorder()
+        CapturePanelGate.run(whenOffScreen: { false }) { gone.starts += 1 }
+        #expect(gone.starts == 1)
+
+        // Still on screen, then gone: the capture waits for the second answer.
+        let closing = Recorder()
+        CapturePanelGate.run(
+            whenOffScreen: {
+                closing.checks += 1
+                return closing.checks < 2
+            },
+            capture: { closing.starts += 1 })
+        #expect(closing.starts == 0, "the capture must not run while the panel is still up")
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(closing.starts == 1, "the capture must run once the panel reports itself gone")
+        #expect(closing.checks >= 2)
+    }
 }
 
 @Suite("ZtatIsland Native Dynamic Island (Atoll Engine)")

@@ -883,7 +883,12 @@ struct UtilitiesSection: View {
                                 accessoryAction: showRecentCaptures,
                                 action: {
                                     ZtatHostBridge.shared.dismissHubPanel()
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    // Wait for the panel to actually leave
+                                    // instead of guessing how long its close
+                                    // takes.
+                                    CapturePanelGate.run(
+                                        whenOffScreen: { ZtatHostBridge.shared.isHubPanelOnScreen }
+                                    ) {
                                         ScreenshotService.shared.capture()
                                     }
                                 })

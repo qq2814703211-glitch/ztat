@@ -108,6 +108,14 @@ public final class ZtatStatusTrioHost {
         environment?.statusBarController.dismissPopover()
     }
 
+    /// Whether the hub panel is still on screen. `StatusBarController` closes
+    /// its panel synchronously, so this turns false on the same run loop turn
+    /// as `dismissHubPanel()`; a capture gate polls it instead of guessing a
+    /// close animation's duration.
+    public var isHubPanelOnScreen: Bool {
+        environment?.statusBarController.isHubPanelOnScreen ?? false
+    }
+
     public func settingsSectionItems() -> [ZtatStatusTrioSectionItem] {
         let localization = environment?.localization ?? Localization.shared
         let ordered: [(SettingsView.Section, String)] = [

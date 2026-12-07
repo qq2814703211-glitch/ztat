@@ -312,6 +312,10 @@ final class ZtatAppDelegate: NSObject, NSApplicationDelegate, ZtatHubPanelConten
         ZtatStatusTrioHost.shared.dismissHubPanel()
     }
 
+    var isHubPanelOnScreen: Bool {
+        ZtatStatusTrioHost.shared.isHubPanelOnScreen
+    }
+
     func showHubPanel(tab: ZtatHubTab?) {
         ZtatStatusTrioHost.shared.showHubPanel()
         if let tab {

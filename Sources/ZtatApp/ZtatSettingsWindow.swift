@@ -265,7 +265,7 @@ private struct ZtatUnifiedSettingsView: View {
             ),
         ]
 
-        for mod in statsHost.moduleSummaries {
+        for mod in statsHost.sidebarModules {
             list.append(ZtatSearchCandidate(
                 id: "stats:mod:\(mod.id)",
                 selection: .statsModule(mod.id),
@@ -412,42 +412,7 @@ private struct ZtatUnifiedSettingsView: View {
                     }
 
                     // 3. Hardware Monitor
-                    Section(isExpanded: groupExpandedBinding("stats")) {
-                        Label(ZtatL10n.tr("任务管理器", "Task Manager"), systemImage: "list.bullet.rectangle.portrait.fill")
-                            .tag(ZtatUnifiedNavSelection.taskManager)
-
-                        HStack {
-                            Label(ZtatL10n.tr("总览与开关", "Overview & Switches"), systemImage: "gauge.with.dots.needle.67percent")
-                            Spacer(minLength: 4)
-                            if statsHost.enabledModuleCount > 0 {
-                                Text("\(statsHost.enabledModuleCount)")
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .tag(ZtatUnifiedNavSelection.statsOverview)
-
-                        Label(ZtatL10n.tr("设备概览", "Hardware Dashboard"), systemImage: "desktopcomputer")
-                            .tag(ZtatUnifiedNavSelection.statsDashboard)
-
-                        Label(ZtatL10n.tr("全局与压测", "Global & Stress Tests"), systemImage: "slider.horizontal.3")
-                            .tag(ZtatUnifiedNavSelection.statsGlobal)
-
-                        ForEach(statsHost.moduleSummaries) { mod in
-                            HStack(spacing: 6) {
-                                Label(mod.displayName, systemImage: mod.symbolName)
-                                Spacer(minLength: 4)
-                                if mod.isEnabled {
-                                    Circle()
-                                        .fill(Color.accentColor)
-                                        .frame(width: 6, height: 6)
-                                }
-                            }
-                            .tag(ZtatUnifiedNavSelection.statsModule(mod.id))
-                        }
-                    } header: {
-                        Text(ZtatL10n.tr("性能监控", "Hardware Monitor"))
-                    }
+                    ZtatStatsSidebarSection(expanded: groupExpandedBinding("stats"))
 
                     // 3.5 App Cleaner & Uninstaller (Pearcleaner-inspired clean-room suite)
                     Section(isExpanded: groupExpandedBinding("cleaner")) {
@@ -732,6 +697,58 @@ private struct ZtatGeneralSettingsView: View {
         .formStyle(.grouped)
         .onAppear {
             loginItem.refresh()
+        }
+    }
+}
+
+/// The Hardware Monitor group of the settings sidebar.
+///
+/// It is its own view so a live reading cannot rebuild the whole sidebar.
+/// `ZtatStatsHost.moduleSummaries` republishes every time a clock or network
+/// badge ticks; observing the host here contains those updates to this
+/// section instead of invalidating the `List` around it, which used to reset
+/// its scroll position mid-gesture. The modules themselves come from
+/// `sidebarModules`, a projection that carries no live reading at all.
+private struct ZtatStatsSidebarSection: View {
+    @Binding var expanded: Bool
+    @ObservedObject private var statsHost = ZtatStatsHost.shared
+
+    var body: some View {
+        Section(isExpanded: $expanded) {
+            Label(ZtatL10n.tr("任务管理器", "Task Manager"), systemImage: "list.bullet.rectangle.portrait.fill")
+                .tag(ZtatUnifiedNavSelection.taskManager)
+
+            HStack {
+                Label(ZtatL10n.tr("总览与开关", "Overview & Switches"), systemImage: "gauge.with.dots.needle.67percent")
+                Spacer(minLength: 4)
+                if statsHost.enabledModuleCount > 0 {
+                    Text("\(statsHost.enabledModuleCount)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tag(ZtatUnifiedNavSelection.statsOverview)
+
+            Label(ZtatL10n.tr("设备概览", "Hardware Dashboard"), systemImage: "desktopcomputer")
+                .tag(ZtatUnifiedNavSelection.statsDashboard)
+
+            Label(ZtatL10n.tr("全局与压测", "Global & Stress Tests"), systemImage: "slider.horizontal.3")
+                .tag(ZtatUnifiedNavSelection.statsGlobal)
+
+            ForEach(statsHost.sidebarModules) { mod in
+                HStack(spacing: 6) {
+                    Label(mod.displayName, systemImage: mod.symbolName)
+                    Spacer(minLength: 4)
+                    if mod.isEnabled {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                .tag(ZtatUnifiedNavSelection.statsModule(mod.id))
+            }
+        } header: {
+            Text(ZtatL10n.tr("性能监控", "Hardware Monitor"))
         }
     }
 }

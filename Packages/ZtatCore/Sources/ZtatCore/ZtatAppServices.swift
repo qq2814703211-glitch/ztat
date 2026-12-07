@@ -290,6 +290,10 @@ public final class ZtatLoginItemStore: ObservableObject {
 public protocol ZtatHostActionHandling: AnyObject {
     func dismissHubPanel()
     func showHubPanel(tab: ZtatHubTab?)
+    /// Whether the hub panel is still on screen. A screenshot offered by the
+    /// hub must wait for the panel to actually leave before it captures, and
+    /// this is how it tells.
+    var isHubPanelOnScreen: Bool { get }
     func openSettings(route: ZtatSettingsRoute)
     func primaryStatusItemFrame() -> NSRect?
     func relaunchApp()
@@ -328,6 +332,16 @@ public final class ZtatHostBridge: @unchecked Sendable {
         runOnMain { [self] in
             handler?.dismissHubPanel()
         }
+    }
+
+    /// Read from any thread. A capture gate asks this on the main actor right
+    /// after dismissing the panel; `false` means the panel is really gone and
+    /// the capture may start.
+    public var isHubPanelOnScreen: Bool {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { handler?.isHubPanelOnScreen ?? false }
+        }
+        return false
     }
 
     public func showHubPanel(tab: ZtatHubTab? = nil) {

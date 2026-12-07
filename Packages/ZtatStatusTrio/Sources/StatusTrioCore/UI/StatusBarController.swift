@@ -263,6 +263,10 @@ final class StatusBarController: NSObject {
     var cachedChargingFrameRebuildCount: Int { chargingFrameCache.rebuildCount }
     var rasterizedChargingFrameCount: Int { chargingFrameCache.rasterizedFrameCount }
     var popoverForTesting: AnchoredStatusPanel { popover }
+
+    /// Whether the hub panel is on screen. Read right after `dismissPopover()`
+    /// by a capture that must not photograph the panel it was started from.
+    var isHubPanelOnScreen: Bool { popover.isShown }
     var popoverAnchorWindowForTesting: NSWindow? { popoverAnchorWindow }
     var panelForTesting: StatusPanelViewModel { panelViewModel }
     /// Invokes once when the controller clears a present

@@ -768,10 +768,24 @@ final class RadialMenuService: ObservableObject {
 
     private func run(_ tool: RadialMenuTool) {
         guard tool.isRunnable() else { return }
-        // The same beat the quick panel gives screen-touching tools, so the
-        // wheel is really gone before anything captures or presents.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            switch tool {
+        // The wheel fades out before it is ordered away, so a screen-touching
+        // tool has to wait for the panel to be really gone. Asking the panel
+        // is exact; the fixed beat this used to wait was a guess at how long
+        // the fade takes.
+        let panel = self.panel
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                CapturePanelGate.run(whenOffScreen: { panel?.isVisible ?? false }) {
+                    self?.start(tool)
+                }
+            }
+        }
+    }
+
+    /// Runs a wheel tool whose panel is already off screen.
+    @MainActor
+    private func start(_ tool: RadialMenuTool) {
+        switch tool {
             case .screenshot: ScreenshotService.shared.capture()
             case .screenRecorder: ScreenRecorderService.shared.toggle()
             case .colorPicker: ColorSamplerService.shared.pick()
@@ -791,7 +805,6 @@ final class RadialMenuService: ObservableObject {
             // ZTAT-PATCH: Route keepAwake through ZtatPowerGuardRegistry.
             case .keepAwake:
                 Task { @MainActor in ZtatPowerGuardRegistry.shared.toggleRemoteReadyMode() }
-            }
         }
     }
 

@@ -386,8 +386,9 @@ final class ScreenshotService: ObservableObject {
         let previewEnabled = defaults.bool(forKey: DefaultsKey.screenshotPreviewEnabled)
         // ZTAT-PATCH: When preview popup is off (default) and no save/edit default action is set,
         // ensure the capture still reaches the clipboard silently instead of vanishing.
-        if defaults.bool(forKey: DefaultsKey.screenshotCopyToClipboard)
-            || (defaultAction == .none && !previewEnabled) {
+        let autoCopies = defaults.bool(forKey: DefaultsKey.screenshotCopyToClipboard)
+            || (defaultAction == .none && !previewEnabled)
+        if autoCopies {
             autoCopy(capture)
         }
         if defaultAction == .edit {
@@ -403,13 +404,51 @@ final class ScreenshotService: ObservableObject {
             saved: result.saved != nil,
             copied: result.performed.contains(.copy),
             defaults: defaults)
-        else { return }
+        else {
+            // No preview is the quiet path, not a silent one. A capture that
+            // reached the clipboard or a file used to leave no trace at all —
+            // the person could not tell a successful shot from a missed
+            // shortcut. The settings stay as they are; only the confirmation
+            // is added, and it is skipped when the shot went nowhere.
+            confirmWithoutPreview(saved: result.saved,
+                                  copied: autoCopies || result.performed.contains(.copy))
+            return
+        }
         presentPreview(capture,
                        defaultAction: defaultAction,
                        initialSaved: result.saved,
                        completedActions: result.performed,
                        dismissInterval: dismissInterval,
                        latestCapture: latestCaptureToken)
+    }
+
+    /// A short HUD for a capture taken with the preview turned off. Reports
+    /// what actually reached the person: the clipboard, a saved file, or both.
+    /// Nothing is shown when neither happened, because a capture that went
+    /// nowhere already beeps where it failed.
+    ///
+    /// `copied` arrives as the definitive word — either the direct action
+    /// copied or `route` already kicked off an automatic copy for this exact
+    /// capture — so the settings are not re-read here. Reading them again
+    /// could disagree with the decision `route` just made.
+    private func confirmWithoutPreview(saved: SaveOutcome?,
+                                       copied: Bool) {
+        switch (saved != nil, copied) {
+        case (true, true):
+            QuickToolHUD.show(icon: "doc.on.clipboard",
+                              message: ScreenshotCaptureConfirmation.savedAndCopied(for: L10n.shared.language))
+        case (true, false):
+            QuickToolHUD.show(icon: "square.and.arrow.down",
+                              message: ScreenshotCaptureConfirmation.saved(for: L10n.shared.language))
+        case (false, true):
+            QuickToolHUD.show(icon: "doc.on.clipboard",
+                              message: ScreenshotCaptureConfirmation.copied(for: L10n.shared.language))
+        case (false, false):
+            // Nothing was kept: the capture only lives in the last-capture
+            // store, so say it was taken rather than leave the screen blank.
+            QuickToolHUD.show(icon: "camera.viewfinder",
+                              message: ScreenshotCaptureConfirmation.taken(for: L10n.shared.language))
+        }
     }
 
     /// Thrown away, the latest capture is no longer one the upload shortcut
