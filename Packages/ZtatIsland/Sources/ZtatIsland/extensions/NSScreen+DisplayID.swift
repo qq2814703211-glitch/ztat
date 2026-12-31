@@ -50,6 +50,7 @@ extension NSScreen {
     static func screen(named name: String?) -> NSScreen? {
         guard let name else { return nil }
         let matches = screens.filter { $0.localizedName == name }
+        // ZTAT-PATCH: Read the preferred display UUID from the island suite, not standard defaults.
         guard matches.count > 1,
               let uuid = islandDefaults.string(forKey: preferredDisplayUUIDDefaultsKey),
               !uuid.isEmpty,

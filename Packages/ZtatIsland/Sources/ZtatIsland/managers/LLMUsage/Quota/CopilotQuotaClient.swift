@@ -24,6 +24,7 @@ struct CopilotQuotaClient {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2025-05-01", forHTTPHeaderField: "X-GitHub-Api-Version")
+        // ZTAT-PATCH: Identify the ztat Copilot usage client in the User-Agent.
         request.setValue("ztat-Copilot-Usage", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 15
         request.httpShouldHandleCookies = false

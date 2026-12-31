@@ -9,6 +9,7 @@ protocol OpenRouterAPIKeyProviding {
 }
 
 enum OpenRouterKeychain {
+    // ZTAT-PATCH: Keep existing OpenRouter credentials under the island Keychain service.
     private static let service = "dev.ztat.app.island.openrouter"
     private static let account = "api-key"
 

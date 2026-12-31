@@ -38,6 +38,7 @@ final class LocalSendClientIdentity: @unchecked Sendable {
         let fingerprint: String
     }
 
+    // ZTAT-PATCH: Keep the LocalSend client label and Keychain identity in the ztat island namespace.
     private static let label = "ztat LocalSend Client"
     private static let keyTag = Data("dev.ztat.app.island.localsend.client-key".utf8)
     private static let validity: TimeInterval = 10 * 365 * 24 * 60 * 60
@@ -123,6 +124,7 @@ final class LocalSendClientIdentity: @unchecked Sendable {
         let now = Date()
         guard let der = LocalSendCertificateBuilder.selfSignedCertificate(
                 privateKey: privateKey,
+                // ZTAT-PATCH: Use the ztat product name for the LocalSend client identity.
                 commonName: "ztat",
                 notBefore: now.addingTimeInterval(-24 * 60 * 60),
                 notAfter: now.addingTimeInterval(validity)

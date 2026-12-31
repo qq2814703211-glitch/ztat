@@ -33,6 +33,7 @@ enum ShelfConversionError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadableSource:
+            // ZTAT-PATCH: Match the ztat-branded localizations for conversion errors.
             return String(localized: "ztat could not read that file.")
         case .unsupportedConversion:
             return String(localized: "That conversion is not supported.")
@@ -41,6 +42,7 @@ enum ShelfConversionError: LocalizedError {
         case .exportFailed(let reason):
             return reason
         case .writeFailed:
+            // ZTAT-PATCH: Match the ztat-branded localizations for conversion errors.
             return String(localized: "ztat could not write the converted file.")
         }
     }
@@ -247,6 +249,7 @@ enum ShelfConversionService {
         }
         writer.startSession(atSourceTime: .zero)
 
+        // ZTAT-PATCH: Scope the PCM export queue label to the ztat island module.
         let queue = DispatchQueue(label: "dev.ztat.app.island.shelf.pcm-export")
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             writerInput.requestMediaDataWhenReady(on: queue) {

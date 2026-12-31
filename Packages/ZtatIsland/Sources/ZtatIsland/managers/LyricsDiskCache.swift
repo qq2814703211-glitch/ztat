@@ -52,6 +52,7 @@ actor LyricsDiskCache {
             ?? fileManager.temporaryDirectory
         self.init(
             directory: base
+                // ZTAT-PATCH: Use the island cache namespace when the host bundle ID is absent.
                 .appendingPathComponent(Bundle.main.bundleIdentifier ?? "dev.ztat.app.island", isDirectory: true)
                 .appendingPathComponent("Lyrics", isDirectory: true),
             limitBytes: { Int64(max(0, Defaults[.lyricsCacheLimitMB])) * 1_024 * 1_024 }

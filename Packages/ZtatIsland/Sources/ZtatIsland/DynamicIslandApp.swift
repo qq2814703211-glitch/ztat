@@ -712,6 +712,13 @@ final class ZtatIslandController: NSObject {
             }
             .store(in: &cancellables)
 
+        // ZTAT-PATCH: Keep timer tab sizing in the embedded controller's subscription lifecycle.
+        Self.observeTimerTabHeightInputs(
+            TimerManager.shared.$isTimerActive,
+            currentView: { [weak self] in self?.coordinator.currentView },
+            resize: { [weak self] in self?.updateWindowSizeForTabSwitch() }
+        ).store(in: &cancellables)
+
         Defaults.publisher(.enableShortcuts, options: []).sink { [weak self] change in
             Task { @MainActor [weak self] in
                 guard let self, self.isRunning else { return }
@@ -841,11 +848,40 @@ final class ZtatIslandController: NSObject {
         }
     }
 
+    static func observeTimerTabHeightInputs(
+        _ isTimerActive: Published<Bool>.Publisher,
+        preferencesSuite: UserDefaults? = nil,
+        currentView: @escaping @MainActor () -> NotchViews?,
+        resize: @escaping @MainActor () -> Void
+    ) -> AnyCancellable {
+        func keyInSuite<Value: Defaults.Serializable>(_ key: Defaults.Key<Value>) -> Defaults.Key<Value> {
+            guard let preferencesSuite else { return key }
+            return .init(key.name, default: key.defaultValue, suite: preferencesSuite)
+        }
+
+        let preferenceChanges = Defaults.publisher(keys: [
+            keyInSuite(Defaults.Keys.showTimerPresetsInNotchTab),
+            keyInSuite(Defaults.Keys.timerPresets),
+            keyInSuite(Defaults.Keys.timerInputStyle),
+        ], options: [])
+        return isTimerActive.removeDuplicates().dropFirst().map { _ in () }
+            .merge(with: preferenceChanges)
+            // Published emits before the value is assigned; size using the committed state.
+            .receive(on: DispatchQueue.main)
+            .sink {
+                guard currentView() == .timer else { return }
+                resize()
+            }
+    }
+
     // MARK: - AudioTap Observers
 
-    private func setupAudioTapMusicObservers() {
-        tearDownAudioTapMusicObservers()
-
+    static func observeAudioTapMusicApps(
+        in center: NotificationCenter,
+        isWaveformEnabled: @escaping @Sendable () -> Bool,
+        restartCapture: @escaping @Sendable () -> Void,
+        scheduleAfterLaunch: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) -> [NSObjectProtocol] {
         let targetBundleIDs = [
             "com.apple.Music",
             "com.spotify.client",
@@ -858,9 +894,11 @@ final class ZtatIslandController: NSObject {
             "com.audirvana.Audirvana-Studio",
             "com.vox.vox",
             "com.coppertino.Vox",
+            "com.netease.163music",
+            "com.tencent.QQMusicMac",
         ]
 
-        let launchToken = NSWorkspace.shared.notificationCenter.addObserver(
+        let launchToken = center.addObserver(
             forName: NSWorkspace.didLaunchApplicationNotification,
             object: nil,
             queue: .main
@@ -869,15 +907,16 @@ final class ZtatIslandController: NSObject {
                   let bundleID = app.bundleIdentifier,
                   targetBundleIDs.contains(bundleID) else { return }
 
-            if Defaults[.enableRealTimeWaveform] {
+            if isWaveformEnabled() {
                 print("🎵 [AudioTap] Music app launched: \(bundleID), restarting capture...")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                    AudioTap.shared.restartCapture()
+                scheduleAfterLaunch {
+                    guard isWaveformEnabled() else { return }
+                    restartCapture()
                 }
             }
         }
 
-        let terminateToken = NSWorkspace.shared.notificationCenter.addObserver(
+        let terminateToken = center.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification,
             object: nil,
             queue: .main
@@ -886,11 +925,26 @@ final class ZtatIslandController: NSObject {
                   let bundleID = app.bundleIdentifier,
                   targetBundleIDs.contains(bundleID) else { return }
 
-            if Defaults[.enableRealTimeWaveform] {
+            if isWaveformEnabled() {
                 print("🎵 [AudioTap] Music app terminated: \(bundleID), restarting capture...")
-                AudioTap.shared.restartCapture()
+                restartCapture()
             }
         }
+        return [launchToken, terminateToken]
+    }
+
+    private func setupAudioTapMusicObservers() {
+        tearDownAudioTapMusicObservers()
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let musicTokens = Self.observeAudioTapMusicApps(
+            in: workspaceCenter,
+            isWaveformEnabled: { Defaults[.enableRealTimeWaveform] },
+            restartCapture: { AudioTap.shared.restartCapture() },
+            scheduleAfterLaunch: { restart in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: restart)
+            }
+        )
 
         let routeToken = NotificationCenter.default.addObserver(
             forName: .systemAudioRouteDidChange,
@@ -903,11 +957,8 @@ final class ZtatIslandController: NSObject {
             }
         }
 
-        audioTapObserverTokens = [
-            (NSWorkspace.shared.notificationCenter, launchToken),
-            (NSWorkspace.shared.notificationCenter, terminateToken),
-            (NotificationCenter.default, routeToken),
-        ]
+        audioTapObserverTokens = musicTokens.map { (workspaceCenter, $0) }
+        audioTapObserverTokens.append((NotificationCenter.default, routeToken))
     }
 
     private func tearDownAudioTapMusicObservers() {

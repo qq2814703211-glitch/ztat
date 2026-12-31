@@ -10,6 +10,7 @@ protocol DeepSeekAPIKeyProviding {
 }
 
 enum DeepSeekKeychain {
+    // ZTAT-PATCH: Keep existing DeepSeek credentials under the island Keychain service.
     private static let service = "dev.ztat.app.island.deepseek"
     private static let account = "api-key"
 

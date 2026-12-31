@@ -51,6 +51,7 @@ final class TerminalPanelController: NSObject, NSWindowDelegate {
         panel.minSize = NSSize(width: 320, height: 160)
         panel.contentView = NSView()
         panel.delegate = self
+        // ZTAT-PATCH: Restore and autosave the embedded terminal with the existing ztat frame key.
         if !panel.setFrameUsingName("ztat.island.TerminalPanel") {
             panel.center()
         }

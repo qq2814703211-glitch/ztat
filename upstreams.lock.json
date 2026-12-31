@@ -159,7 +159,11 @@
         "Bridge CaffeinateManager directly to ZtatCore.ZtatPowerGuardRegistry (zero duplicate IOPMAssertions)",
         "Eliminate BluetoothAudioManager wildcard DistributedNotificationCenter(name: nil) and gate polling/log-stream on active HUD prefs",
         "Fix DownloadManager dropped Combine cancellable, lazy-init Calendar/Weather/Stats/SystemTimerBridge/DND monitors, guard macOS 14.2 CoreAudio Process Tap APIs, fix AudioTap 30Hz timer capture, and guarantee clean child-process & OSDUIHelper teardown on stop()",
-        "Port display identity, tab sizing, seek/lyrics, Shelf conversion, timer, settings transfer, provider and log lifecycle updates; scope defaults and Keychain to the island and update AtollExtensionKit for tab layout (docs/sync/1.1.6.md)"
+        "Port display identity, tab sizing, seek/lyrics, Shelf conversion, timer, settings transfer, provider and log lifecycle updates; scope defaults and Keychain to the island and update AtollExtensionKit for tab layout (docs/sync/1.1.6.md)",
+        "DynamicIslandApp.swift: host music-app launch/termination and timer tab height observers in the existing island lifecycle and preference suite",
+        "LocalSendClientIdentity.swift, ShelfConversionService.swift, NSScreen+DisplayID.swift: keep ztat client branding, conversion copy/queue labels and island-owned display preferences",
+        "DeepSeekUsage.swift, OpenRouterUsage.swift, CopilotQuotaClient.swift: retain ztat island Keychain service names and Copilot usage client identity",
+        "LyricsDiskCache.swift, TerminalPanelController.swift: retain the ztat island cache fallback and terminal frame autosave namespace"
       ]
     },
     "pearcleaner": {
