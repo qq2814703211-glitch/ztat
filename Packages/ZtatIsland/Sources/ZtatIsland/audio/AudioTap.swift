@@ -27,6 +27,7 @@ import CoreAudio
 import CAudioBridge
 import Defaults
 import simd
+import os
 import os.log
 
 private let audioTapLog = OSLog(subsystem: "dev.ztat.app.island", category: "AudioTap")
@@ -231,8 +232,24 @@ class AudioTap: NSObject {
     // Serial queue to prevent race conditions
     private let audioQueue = DispatchQueue(label: "dev.ztat.island.audiotap", qos: .userInitiated)
     
-    // Debounce restart requests
+    // ZTAT-PATCH: Host start/stop/restart requests run on the main queue. The session
+    // is read by audioQueue too and must be retired before stop waits on that queue.
+    private struct CaptureSession {
+        var generation: UInt64 = 0
+        var isActive = false
+    }
+    private let captureSession = OSAllocatedUnfairLock(initialState: CaptureSession())
     private var pendingRestartWorkItem: DispatchWorkItem?
+    private let enqueueAudio: (@escaping @Sendable () -> Void) -> Void
+    private let syncAudio: (@escaping @Sendable () -> Void) -> Void
+    private let isWaveformEnabled: @Sendable () -> Bool
+    private let scheduleRestart: (TimeInterval, DispatchWorkItem) -> Void
+
+    struct CaptureEffects {
+        let start: @Sendable () -> Void
+        let stop: @Sendable () -> Void
+    }
+    private let captureEffects: CaptureEffects?
 
     private let targetBundleIDs = [
         "com.apple.Music",
@@ -250,7 +267,21 @@ class AudioTap: NSObject {
         "com.coppertino.Vox",
     ]
 
-    private override init() {
+    init(
+        enqueueAudio: ((@escaping @Sendable () -> Void) -> Void)? = nil,
+        syncAudio: ((@escaping @Sendable () -> Void) -> Void)? = nil,
+        isWaveformEnabled: @escaping @Sendable () -> Bool = { Defaults[.enableRealTimeWaveform] },
+        scheduleRestart: @escaping (TimeInterval, DispatchWorkItem) -> Void = { delay, item in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        },
+        captureEffects: CaptureEffects? = nil
+    ) {
+        let queue = audioQueue
+        self.enqueueAudio = enqueueAudio ?? { queue.async(execute: $0) }
+        self.syncAudio = syncAudio ?? { queue.sync(execute: $0) }
+        self.isWaveformEnabled = isWaveformEnabled
+        self.scheduleRestart = scheduleRestart
+        self.captureEffects = captureEffects
         super.init()
     }
 
@@ -277,12 +308,24 @@ class AudioTap: NSObject {
     private var aliveListener: AudioObjectPropertyListenerBlock?
     private var aliveListenerDeviceID: AudioObjectID = kAudioObjectUnknown
 
-    /// Enqueued directly (not from a `Task`) so it stays ordered with `stopCapture()` on the
-    /// serial queue: a start requested before a stop can never run after it.
+    private var activeCaptureGeneration: UInt64? {
+        captureSession.withLock { $0.isActive ? $0.generation : nil }
+    }
+
+    /// Enqueue directly so host start stays ordered with stop on the serial audio queue.
     func startCapture() {
-        audioQueue.async { [weak self] in
-            self?.installProcessListListener()
-            self?.startCaptureSync()
+        let generation = captureSession.withLock { session in
+            if !session.isActive {
+                session.generation &+= 1
+                session.isActive = true
+            }
+            return session.generation
+        }
+        enqueueAudio { [weak self] in
+            guard let self, self.activeCaptureGeneration == generation,
+                  self.isWaveformEnabled() else { return }
+            if self.captureEffects == nil { self.installProcessListListener(in: generation) }
+            self.startCaptureSync(in: generation)
         }
     }
 
@@ -304,17 +347,18 @@ class AudioTap: NSObject {
     /// playback, or a player relaunched after Atoll started would otherwise never be tapped
     /// and the waveform would stay as static dots. Rebuild when the set of target processes
     /// actually changes.
-    private func installProcessListListener() {
+    private func installProcessListListener(in generation: UInt64) {
         guard processListListener == nil else { return }
         var address = Self.processObjectListAddress
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            guard let self, self.processListListener != nil,
-                  Defaults[.enableRealTimeWaveform] else { return }
+            guard let self, self.activeCaptureGeneration == generation,
+                  self.isWaveformEnabled() else { return }
             let targets = Set(self.resolveTargetProcessObjects(verbose: false))
             guard targets != self.attemptedProcessObjects else { return }
             print("🔄 [AudioTap] Target audio processes changed, rebuilding tap")
-            DispatchQueue.main.async {
-                self.restartCapture()
+            DispatchQueue.main.async { [weak self] in
+                // The CoreAudio listener was installed by this specific session.
+                self?.scheduleCaptureRestart(in: generation)
             }
         }
         let status = AudioObjectAddPropertyListenerBlock(
@@ -336,7 +380,12 @@ class AudioTap: NSObject {
         self.processListListener = nil
     }
     
-    private func startCaptureSync() {
+    private func startCaptureSync(in generation: UInt64) {
+        guard activeCaptureGeneration == generation, isWaveformEnabled() else { return }
+        if let captureEffects {
+            captureEffects.start()
+            return
+        }
         // ZTAT-PATCH: Guard macOS 14.2+ CoreAudio Process Tap APIs for .macOS(.v14) deployment target.
         guard #available(macOS 14.2, *) else {
             print("⚠️ [AudioTap] CoreAudio Process Tap requires macOS 14.2 or newer")
@@ -428,9 +477,9 @@ class AudioTap: NSObject {
         // is yields silent buffers for as long as the tap lives: the waveform sits flat until
         // something happens to rebuild it. Start on the alive transition instead.
         if Self.isDeviceAlive(aggregateDeviceID) {
-            startIO(validIOProcID)
+            startIO(validIOProcID, in: generation)
         } else {
-            startIOWhenAlive(validIOProcID)
+            startIOWhenAlive(validIOProcID, in: generation)
         }
     }
 
@@ -522,7 +571,7 @@ class AudioTap: NSObject {
         return status == noErr && isAlive != 0
     }
 
-    private func startIOWhenAlive(_ ioProcID: AudioDeviceIOProcID) {
+    private func startIOWhenAlive(_ ioProcID: AudioDeviceIOProcID, in generation: UInt64) {
         let expectedGeneration = captureGeneration
         let deviceID = aggregateDeviceID
         var address = Self.deviceIsAliveAddress
@@ -532,14 +581,14 @@ class AudioTap: NSObject {
                   self.aggregateDeviceID == deviceID,
                   Self.isDeviceAlive(deviceID) else { return }
             self.removeAliveListener()
-            self.startIO(ioProcID)
+            self.startIO(ioProcID, in: generation)
         }
 
         let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, audioQueue, listener)
         guard status == noErr else {
             // Nothing else would start IO, so start now; flat buffers recover on the next rebuild.
             print("⚠️ [AudioTap] Could not observe aggregate readiness (\(status)), starting now")
-            startIO(ioProcID)
+            startIO(ioProcID, in: generation)
             return
         }
         aliveListener = listener
@@ -549,7 +598,7 @@ class AudioTap: NSObject {
         // It may have come alive between the first check and installing the listener.
         if Self.isDeviceAlive(deviceID) {
             removeAliveListener()
-            startIO(ioProcID)
+            startIO(ioProcID, in: generation)
         }
     }
 
@@ -561,7 +610,8 @@ class AudioTap: NSObject {
         aliveListenerDeviceID = kAudioObjectUnknown
     }
 
-    private func startIO(_ ioProcID: AudioDeviceIOProcID) {
+    private func startIO(_ ioProcID: AudioDeviceIOProcID, in generation: UInt64) {
+        guard activeCaptureGeneration == generation, isWaveformEnabled() else { return }
         let status = AudioDeviceStart(aggregateDeviceID, ioProcID)
         guard status == noErr else {
             print("🛑 [AudioTap] Start Error: \(status) (\(fourCharCodeToString(status)))")
@@ -573,7 +623,7 @@ class AudioTap: NSObject {
         
         // ZTAT-PATCH: Use block-based Timer with [weak self] to eliminate strong target capture.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.captureIsRunning else { return }
+            guard let self, self.activeCaptureGeneration == generation else { return }
             self.updateTimer?.invalidate()
             let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
                 self?.updateSmoothedMagnitudes()
@@ -618,37 +668,37 @@ class AudioTap: NSObject {
     }
 
     func restartCapture() {
-        // Cancel any pending restart
+        guard let generation = activeCaptureGeneration else { return }
+        scheduleCaptureRestart(in: generation)
+    }
+
+    private func scheduleCaptureRestart(in generation: UInt64) {
+        guard activeCaptureGeneration == generation, isWaveformEnabled() else { return }
         pendingRestartWorkItem?.cancel()
-        
-        // Debounce: wait 500ms before actually restarting
+
         let workItem = DispatchWorkItem { [weak self] in
-            self?.audioQueue.async {
+            guard let self, self.activeCaptureGeneration == generation else { return }
+            self.enqueueAudio { [weak self] in
+                // Cancelling the debounce item cannot revoke work already handed to audioQueue.
+                guard let self, self.activeCaptureGeneration == generation else { return }
                 print("🔄 [AudioTap] Restarting capture...")
-                self?.stopCaptureSync()
-                // Small delay to let CoreAudio fully release resources
+                self.stopCaptureSync()
+                // Give CoreAudio time to release resources; start rechecks session and preference.
                 Thread.sleep(forTimeInterval: 0.1)
-                // Re-read the setting instead of trusting the state at scheduling time: the
-                // waveform can be switched off during the debounce window, and a stale
-                // restart must not bring capture back up behind the user's back.
-                guard Defaults[.enableRealTimeWaveform] else {
-                    print("⏹️ [AudioTap] Waveform disabled during restart, staying stopped")
-                    return
-                }
-                self?.startCaptureSync()
+                self.startCaptureSync(in: generation)
             }
         }
         pendingRestartWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: workItem)
+        scheduleRestart(0.5, workItem)
     }
 
     func stopCapture() {
-        // Drop a queued restart first, otherwise a debounced route/app change can resurrect
-        // capture right after the caller asked us to stop.
+        // Retire before draining audioQueue, including any work already handed off by the debounce.
+        captureSession.withLock { $0.isActive = false }
         pendingRestartWorkItem?.cancel()
         pendingRestartWorkItem = nil
 
-        audioQueue.sync { [weak self] in
+        syncAudio { [weak self] in
             self?.removeProcessListListener()
             self?.stopCaptureSync()
         }
@@ -670,6 +720,10 @@ class AudioTap: NSObject {
     private func stopCaptureSync() {
         // Invalidate any start still waiting for the aggregate to come alive.
         captureGeneration &+= 1
+        if let captureEffects {
+            captureEffects.stop()
+            return
+        }
         removeAliveListener()
 
         guard captureIsRunning else { return }

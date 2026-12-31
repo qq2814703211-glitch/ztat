@@ -27,6 +27,7 @@ import Foundation
 import KeyboardShortcuts
 import SwiftUI
 import ZtatCore
+import os
 
 final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -193,7 +194,7 @@ final class ZtatIslandController: NSObject {
     private var previousScreens: [NSScreen]?
     private var cancellables = Set<AnyCancellable>()
     private var observerTokens: [(center: NotificationCenter, token: NSObjectProtocol)] = []
-    private var audioTapObserverTokens: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+    private var audioTapObservation: AnyCancellable?
     private var windowsHiddenForLock = false
     private var optionalShortcutHandlersRegistered = false
     private var windowSizeUpdateWorkItem: DispatchWorkItem?
@@ -267,26 +268,12 @@ final class ZtatIslandController: NSObject {
         setupGatedSubsystems()
 
         // Setup Real-time Audio Waveform capture if enabled
-        if Defaults[.enableRealTimeWaveform] {
-            Task {
-                await AudioTap.shared.startCapture()
-            }
-            setupAudioTapMusicObservers()
-        }
-
+        updateAudioTapCapture()
         Defaults.publisher(.enableRealTimeWaveform, options: [])
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] change in
+            .sink { [weak self] _ in
                 guard let self, self.isRunning else { return }
-                if change.newValue {
-                    Task {
-                        await AudioTap.shared.startCapture()
-                    }
-                    self.setupAudioTapMusicObservers()
-                } else {
-                    AudioTap.shared.stopCapture()
-                    self.tearDownAudioTapMusicObservers()
-                }
+                self.updateAudioTapCapture()
             }
             .store(in: &cancellables)
 
@@ -327,8 +314,7 @@ final class ZtatIslandController: NSObject {
         }
 
         // 4. Stop CoreAudio Process Tap capture and observers.
-        tearDownAudioTapMusicObservers()
-        AudioTap.shared.stopCapture()
+        stopAudioTapCapture()
 
         // 5. Synchronously terminate all persistent child processes (perl / log stream).
         if MusicManager.hasInitialized {
@@ -876,12 +862,18 @@ final class ZtatIslandController: NSObject {
 
     // MARK: - AudioTap Observers
 
-    static func observeAudioTapMusicApps(
-        in center: NotificationCenter,
+    // ZTAT-PATCH: The embedded island can pause without changing the saved waveform preference.
+    static func observeAudioTapChanges(
+        in workspaceCenter: NotificationCenter,
+        routeCenter: NotificationCenter,
         isWaveformEnabled: @escaping @Sendable () -> Bool,
         restartCapture: @escaping @Sendable () -> Void,
         scheduleAfterLaunch: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
-    ) -> [NSObjectProtocol] {
+    ) -> AnyCancellable {
+        // Each subscription owns its own validity. Resuming creates a new subscription; it
+        // cannot authorize a launch callback queued by an earlier subscription.
+        let isActive = OSAllocatedUnfairLock(initialState: true)
+        let shouldRestart: @Sendable () -> Bool = { isActive.withLock { $0 } && isWaveformEnabled() }
         let targetBundleIDs = [
             "com.apple.Music",
             "com.spotify.client",
@@ -898,7 +890,7 @@ final class ZtatIslandController: NSObject {
             "com.tencent.QQMusicMac",
         ]
 
-        let launchToken = center.addObserver(
+        let launchToken = workspaceCenter.addObserver(
             forName: NSWorkspace.didLaunchApplicationNotification,
             object: nil,
             queue: .main
@@ -907,16 +899,15 @@ final class ZtatIslandController: NSObject {
                   let bundleID = app.bundleIdentifier,
                   targetBundleIDs.contains(bundleID) else { return }
 
-            if isWaveformEnabled() {
+            guard shouldRestart() else { return }
+            scheduleAfterLaunch {
+                guard shouldRestart() else { return }
                 print("🎵 [AudioTap] Music app launched: \(bundleID), restarting capture...")
-                scheduleAfterLaunch {
-                    guard isWaveformEnabled() else { return }
-                    restartCapture()
-                }
+                restartCapture()
             }
         }
 
-        let terminateToken = center.addObserver(
+        let terminateToken = workspaceCenter.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification,
             object: nil,
             queue: .main
@@ -925,47 +916,49 @@ final class ZtatIslandController: NSObject {
                   let bundleID = app.bundleIdentifier,
                   targetBundleIDs.contains(bundleID) else { return }
 
-            if isWaveformEnabled() {
-                print("🎵 [AudioTap] Music app terminated: \(bundleID), restarting capture...")
-                restartCapture()
-            }
+            guard shouldRestart() else { return }
+            print("🎵 [AudioTap] Music app terminated: \(bundleID), restarting capture...")
+            restartCapture()
         }
-        return [launchToken, terminateToken]
+
+        let routeToken = routeCenter.addObserver(
+            forName: .systemAudioRouteDidChange, object: nil, queue: .main
+        ) { _ in
+            guard shouldRestart() else { return }
+            print("🔀 [AudioTap] Audio route changed, restarting capture...")
+            restartCapture()
+        }
+        return AnyCancellable {
+            isActive.withLock { $0 = false }
+            workspaceCenter.removeObserver(launchToken)
+            workspaceCenter.removeObserver(terminateToken)
+            routeCenter.removeObserver(routeToken)
+        }
     }
 
-    private func setupAudioTapMusicObservers() {
-        tearDownAudioTapMusicObservers()
-
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
-        let musicTokens = Self.observeAudioTapMusicApps(
-            in: workspaceCenter,
+    private func updateAudioTapCapture() {
+        guard Defaults[.enableRealTimeWaveform] else {
+            if audioTapObservation != nil { stopAudioTapCapture() }
+            return
+        }
+        guard audioTapObservation == nil else { return }
+        // startCapture already enqueues on the serial audio queue. A Task here could
+        // submit the start after a subsequent host stop has finished draining the queue.
+        AudioTap.shared.startCapture()
+        audioTapObservation = Self.observeAudioTapChanges(
+            in: NSWorkspace.shared.notificationCenter, routeCenter: .default,
             isWaveformEnabled: { Defaults[.enableRealTimeWaveform] },
             restartCapture: { AudioTap.shared.restartCapture() },
             scheduleAfterLaunch: { restart in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: restart)
             }
         )
-
-        let routeToken = NotificationCenter.default.addObserver(
-            forName: .systemAudioRouteDidChange,
-            object: nil,
-            queue: .main
-        ) { _ in
-            if Defaults[.enableRealTimeWaveform] {
-                print("🔀 [AudioTap] Audio route changed, restarting capture...")
-                AudioTap.shared.restartCapture()
-            }
-        }
-
-        audioTapObserverTokens = musicTokens.map { (workspaceCenter, $0) }
-        audioTapObserverTokens.append((NotificationCenter.default, routeToken))
     }
 
-    private func tearDownAudioTapMusicObservers() {
-        for (center, token) in audioTapObserverTokens {
-            center.removeObserver(token)
-        }
-        audioTapObserverTokens.removeAll()
+    private func stopAudioTapCapture() {
+        audioTapObservation?.cancel()
+        audioTapObservation = nil
+        AudioTap.shared.stopCapture()
     }
 
     // MARK: - Keyboard Shortcuts

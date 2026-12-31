@@ -14,13 +14,13 @@ struct AtollHostRegressionTests {
     func musicLaunchAndExitFollowTheWaveformSetting(_ bundleID: String) {
         let center = NotificationCenter()
         let state = OSAllocatedUnfairLock(initialState: WaveformState())
-        let tokens = ZtatIslandController.observeAudioTapMusicApps(
-            in: center,
+        let observation = ZtatIslandController.observeAudioTapChanges(
+            in: center, routeCenter: NotificationCenter(),
             isWaveformEnabled: { state.withLock { $0.enabled } },
             restartCapture: { state.withLock { $0.restarts += 1 } },
             scheduleAfterLaunch: { restart in state.withLock { $0.pendingLaunches.append(restart) } }
         )
-        defer { tokens.forEach { center.removeObserver($0) } }
+        defer { observation.cancel() }
 
         func post(_ name: Notification.Name, application: MusicApplication) {
             center.post(name: name, object: nil, userInfo: [NSWorkspace.applicationUserInfoKey: application])
@@ -58,6 +58,59 @@ struct AtollHostRegressionTests {
         state.withLock { $0.enabled = false }
         finishLaunches()
         #expect(state.withLock { $0.restarts == 2 })
+    }
+
+    @Test(arguments: ["com.netease.163music", "com.tencent.QQMusicMac", "com.apple.Music"])
+    func pausingDiscardsOldPlayerLaunchesEvenAcrossResume(_ bundleID: String) throws {
+        let workspace = NotificationCenter()
+        let routeCenter = NotificationCenter()
+        let state = OSAllocatedUnfairLock(initialState: WaveformState(enabled: true))
+        func observe() -> AnyCancellable {
+            ZtatIslandController.observeAudioTapChanges(
+                in: workspace, routeCenter: routeCenter,
+                isWaveformEnabled: { state.withLock { $0.enabled } },
+                restartCapture: { state.withLock { $0.restarts += 1 } },
+                scheduleAfterLaunch: { restart in state.withLock { $0.pendingLaunches.append(restart) } }
+            )
+        }
+        let application = MusicApplication(bundleID)
+        func post(_ name: Notification.Name) {
+            workspace.post(name: name, object: nil, userInfo: [NSWorkspace.applicationUserInfoKey: application])
+        }
+        func takeLaunch() throws -> @Sendable () -> Void {
+            try #require(state.withLock { state in
+                state.pendingLaunches.isEmpty ? nil : state.pendingLaunches.removeFirst()
+            })
+        }
+        let launch = NSWorkspace.didLaunchApplicationNotification
+        let terminate = NSWorkspace.didTerminateApplicationNotification
+
+        let old = observe()
+        post(launch)
+        let whilePaused = try takeLaunch()
+        post(launch)
+        let afterResume = try takeLaunch()
+        old.cancel()
+
+        post(launch)
+        post(terminate)
+        routeCenter.post(name: .systemAudioRouteDidChange, object: nil)
+        #expect(state.withLock { $0.enabled && $0.pendingLaunches.isEmpty && $0.restarts == 0 })
+        whilePaused()
+        let whilePausedRestarts = state.withLock { $0.restarts }
+        #expect(whilePausedRestarts == 0)
+
+        let current = observe()
+        defer { current.cancel() }
+        afterResume()
+        let afterResumeRestarts = state.withLock { $0.restarts }
+        #expect(afterResumeRestarts == whilePausedRestarts)
+        post(launch)
+        let newLaunch = try takeLaunch()
+        newLaunch()
+        post(terminate)
+        routeCenter.post(name: .systemAudioRouteDidChange, object: nil)
+        #expect(state.withLock { $0.enabled && $0.restarts == afterResumeRestarts + 3 })
     }
 
     @Test func timerSettingsResizeInPlaceUsingCommittedValues() async throws {
