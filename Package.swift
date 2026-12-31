@@ -41,6 +41,7 @@ let package = Package(
         .testTarget(
             name: "ZtatTests",
             dependencies: [
+                "ZtatApp",
                 .product(name: "ZtatCore", package: "ZtatCore"),
                 .product(name: "ZtatPowerGuard", package: "ZtatPowerGuard"),
                 .product(name: "ZtatStatsHost", package: "ZtatStats"),

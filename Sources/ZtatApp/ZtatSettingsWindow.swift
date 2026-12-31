@@ -119,42 +119,68 @@ final class ZtatSettingsWindowController: NSObject, NSWindowDelegate {
 }
 
 @MainActor
-private final class ZtatSettingsWindowState: ObservableObject {
-    @Published var selection: ZtatUnifiedNavSelection = .general
-    @Published var isWindowVisible: Bool = true
+final class ZtatSettingsWindowState: ObservableObject {
+    @Published private(set) var selection: ZtatUnifiedNavSelection = .general
+    @Published var isWindowVisible: Bool = true {
+        didSet {
+            if oldValue != isWindowVisible { selectionGeneration &+= 1 }
+        }
+    }
+    private var selectionGeneration: UInt64 = 0
+
+    var sidebarSelection: Binding<ZtatUnifiedNavSelection> {
+        Binding(get: { self.selection }, set: { self.selectFromSidebar($0) })
+    }
+
+    private func selectFromSidebar(_ value: ZtatUnifiedNavSelection) {
+        guard isWindowVisible else { return }
+        selectionGeneration &+= 1
+        let generation = selectionGeneration
+        // SwiftUI's outline view can write the binding during a view update.
+        // Leave that transaction before publishing a new observable route.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.selectionGeneration == generation, self.isWindowVisible else { return }
+            self.select(value)
+        }
+    }
+
+    func select(_ value: ZtatUnifiedNavSelection) {
+        selectionGeneration &+= 1
+        if selection != value { selection = value }
+    }
 
     func apply(route: ZtatSettingsRoute) {
         switch route {
         case .general:
-            selection = .general
+            select(.general)
         case .permissions:
-            selection = .permissions
+            select(.permissions)
         case .taskManager:
-            selection = .taskManager
+            select(.taskManager)
         case .powerGuard:
-            selection = .powerGuard
+            select(.powerGuard)
         case .island(let sectionID):
-            selection = .island(sectionID ?? "general")
+            select(.island(sectionID ?? "general"))
         case .cleaner(let sectionID):
-            selection = .cleaner(ZtatCleanerHost.normalizeSectionID(sectionID))
+            select(.cleaner(ZtatCleanerHost.normalizeSectionID(sectionID)))
         case .statusTrio(let sectionID):
-            selection = .statusTrio(sectionID ?? "appIcon")
+            select(.statusTrio(sectionID ?? "appIcon"))
         case .stats(let target):
             let normalized = ZtatStatsHost.normalizeSettingsTarget(target)
             switch normalized {
             case "overview":
-                selection = .statsOverview
+                select(.statsOverview)
             case "dashboard":
-                selection = .statsDashboard
+                select(.statsDashboard)
             case "settings":
-                selection = .statsGlobal
+                select(.statsGlobal)
             default:
-                selection = .statsModule(normalized)
+                select(.statsModule(normalized))
             }
         case .toolbox(let itemID):
             let resolved = itemID ?? ZtatVorssaintHost.shared.currentSelectedToolboxItemID()
             ZtatVorssaintHost.shared.selectToolboxItem(id: resolved)
-            selection = .toolbox(resolved)
+            select(.toolbox(resolved))
         }
     }
 }
@@ -338,7 +364,7 @@ private struct ZtatUnifiedSettingsView: View {
     var body: some View {
         let _ = l10n.revision
         NavigationSplitView {
-            List(selection: $state.selection) {
+            List(selection: state.sidebarSelection) {
                 if !trimmedSearch.isEmpty {
                     Section(ZtatL10n.tr("搜索结果 (\(filteredSearchCandidates.count))", "Results (\(filteredSearchCandidates.count))")) {
                         if filteredSearchCandidates.isEmpty {
@@ -460,7 +486,7 @@ private struct ZtatUnifiedSettingsView: View {
         .onChange(of: toolboxHost.activeToolboxItemID) { _, newItemID in
             // Two-way sidebar sync when an internal Toolbox link navigates to another tool page
             if case .toolbox(let currentID) = state.selection, currentID != newItemID {
-                state.selection = .toolbox(newItemID)
+                state.select(.toolbox(newItemID))
             }
         }
     }

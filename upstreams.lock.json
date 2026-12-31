@@ -50,7 +50,8 @@
         "Consolidate duplicate 0.8s pasteboard polling timers via ZtatCore.SharedPasteboardMonitor",
         "Debounce global UserDefaults.didChangeNotification scans in Permissions",
         "Port scoped permissions, recorder finish barrier and asynchronous Dock/Shelf/clipboard updates via ZtatVorssaintHost; keep quiet screenshot copy and host-only termination (docs/sync/1.1.6.md)",
-        "Backport upstream #5109 late close-confirmation guards into AppSwitcher (interactive route + still-closing item) while keeping the local bounded capture-timeout retry and keep-entry policy"
+        "Backport upstream #5109 late close-confirmation guards into AppSwitcher (interactive route + still-closing item) while keeping the local bounded capture-timeout retry and keep-entry policy",
+        "ScreenshotSelectionController.swift: bound the initial freeze preparation and permit retry after a stalled capture callback without changing capture preferences"
       ]
     },
     "status-trio": {
@@ -111,7 +112,8 @@
         "Quantize Mini widget setValue redraws to formatted visual output and avoid double allocations",
         "Zero-idle startup: no AppIcon fallback item, no auto-opening SettingsWindow when 0 metrics active",
         "Fix notched display menu bar vertical alignment & clipping by using NSStatusBar.system.thickness (22pt) instead of mainMenu.menuBarHeight",
-        "Register Carbon shortcuts through host lifecycle; preserve gate and local history, use Date/preview widgets, bounded process readers and notification policy in unified settings (docs/sync/1.1.6.md)"
+        "Register Carbon shortcuts through host lifecycle; preserve gate and local history, use Date/preview widgets, bounded process readers and notification policy in unified settings (docs/sync/1.1.6.md)",
+        "VitalsCommandProcess.swift: drain stdout and reap the owned process in the existing sampling queue, with group-scoped timeout cleanup and no Foundation wait worker"
       ]
     },
     "budhold": {

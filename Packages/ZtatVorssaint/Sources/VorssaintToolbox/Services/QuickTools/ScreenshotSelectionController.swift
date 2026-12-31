@@ -57,6 +57,8 @@ final class ScreenshotSelectionController {
     private var keyMonitor: Any?
     private var globalKeyMonitor: Any?
     private var completion: ((Outcome) -> Void)?
+    private var initialFrameTask: Task<Void, Never>?
+    private var initialFrameDeadline: Task<Void, Never>?
     private var freeze: Bool
     private var includePointer: Bool
     private let showLastRegion: Bool
@@ -223,7 +225,13 @@ final class ScreenshotSelectionController {
         }
     }
 
-    func begin(completion: @escaping (Outcome) -> Void) {
+    typealias FrozenFrames = @MainActor () async -> [CGDirectDisplayID: CGImage]
+    typealias PresentFrames = ([CGDirectDisplayID: CGImage]) -> Void
+
+    func begin(readinessTimeout: Duration = .seconds(3),
+               frozenFrames: FrozenFrames? = nil,
+               presentFrames: PresentFrames? = nil,
+               completion: @escaping (Outcome) -> Void) {
         Self.isSessionOnScreen = true
         Self.activeSession = self
         self.completion = completion
@@ -231,17 +239,38 @@ final class ScreenshotSelectionController {
             self?.screenCaptureToolDidChange()
         }
         if freeze {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let images = await ScreenshotCaptureEngine.captureAllDisplays(
-                    includePointer: self.includePointer,
-                    hideVorssaintWindows: self.hideVorssaintWindows,
-                    protectedWindowIDs: self.captureExcludedWindowIDs)
-                guard !images.isEmpty else {
+            // ZTAT-PATCH: While the system prepares pixels there is no panel
+            // or Escape monitor. A missing callback must not own the chooser
+            // forever and block both the hotkey and the toolbar entry.
+            let readFrames: FrozenFrames = frozenFrames ?? { [includePointer, hideVorssaintWindows,
+                                                             windowIDs = captureExcludedWindowIDs] in
+                await ScreenshotCaptureEngine.captureAllDisplays(
+                    includePointer: includePointer,
+                    hideVorssaintWindows: hideVorssaintWindows,
+                    protectedWindowIDs: windowIDs)
+            }
+            let deadline = ContinuousClock.now + readinessTimeout
+            initialFrameDeadline = Task { @MainActor [weak self] in
+                do { try await ContinuousClock().sleep(until: deadline) }
+                catch { return }
+                guard let self, !self.finished, Self.activeSession === self else { return }
+                self.finish(.failed)
+            }
+            initialFrameTask = Task { @MainActor [weak self] in
+                // Do not retain the session across a system callback that may
+                // never arrive. Cancellation retires our ownership regardless.
+                guard !Task.isCancelled else { return }
+                let images = await readFrames()
+                guard let self, !Task.isCancelled, !self.finished, Self.activeSession === self else { return }
+                self.initialFrameDeadline?.cancel()
+                self.initialFrameDeadline = nil
+                self.initialFrameTask = nil
+                guard !images.isEmpty, ContinuousClock.now < deadline else {
                     self.finish(.failed)
                     return
                 }
-                self.present(frozenImages: images)
+                if let presentFrames { presentFrames(images) }
+                else { self.present(frozenImages: images) }
             }
         } else {
             present(frozenImages: [:])
@@ -857,6 +886,8 @@ final class ScreenshotSelectionController {
     }
 
     deinit {
+        initialFrameTask?.cancel()
+        initialFrameDeadline?.cancel()
         // A session that goes away without ending would otherwise leave the
         // screen marked as taken and every capture feature dead until the app
         // is restarted. The wrong flag is always the one that lets a capture
@@ -870,6 +901,10 @@ final class ScreenshotSelectionController {
     private func finish(_ outcome: Outcome) {
         guard !finished else { return }
         finished = true
+        initialFrameTask?.cancel()
+        initialFrameTask = nil
+        initialFrameDeadline?.cancel()
+        initialFrameDeadline = nil
         Self.isSessionOnScreen = false
         if Self.activeSession === self { Self.activeSession = nil }
         screenCaptureOptions?.onSelectionChange = nil
