@@ -8,7 +8,7 @@ import IOKit.graphics
 import IOKit.pwr_mgt
 import ZtatCore
 
-/// Clean-room 3-tier built-in display brightness & physical 0% blackout controller + leak-free framebuffer wake guard.
+/// Built-in display brightness and 0% blackout controller, with a separate explicit CLI wake action.
 /// Improvements over legacy approaches:
 /// - Explicitly targets built-in display via CGDisplayIsBuiltin (never falsely succeeds on external main display).
 /// - 3-tier API fallback: DisplayServices -> CoreDisplay (with readback verification) -> IODisplayConnect.
@@ -144,7 +144,7 @@ public final class DisplayBlackoutEngine: @unchecked Sendable {
         return writeIOKitBrightness(clamped)
     }
 
-    /// Drops built-in panel backlight to 0% while declaring display user activity so GPU/remote capture stays live.
+    /// Drops only the built-in panel backlight to 0%; never declares display user activity.
     @discardableResult
     public func enableBlackout() -> Bool {
         guard hasBuiltInDisplay() else {
@@ -162,7 +162,6 @@ public final class DisplayBlackoutEngine: @unchecked Sendable {
         PowerGuardDefaults.store.set(Double(toSave), forKey: PowerGuardDefaultsKey.savedBlackoutBrightness)
         lock.withLock { _savedBrightness = toSave }
 
-        renewFramebufferWakeAssertion()
         let ok = setBrightness(0.0)
         if ok {
             lock.withLock { _isBlackoutActive = true }
@@ -245,7 +244,7 @@ public final class DisplayBlackoutEngine: @unchecked Sendable {
         }
     }
 
-    /// Reuses a single IOPMAssertionID to keep display framebuffer / GPU alive for remote desktop without leaking IDs.
+    /// Requests a display wake. This is only used by the explicit `ztat-hold wake` command.
     public func renewFramebufferWakeAssertion() {
         lock.withLock {
             var id = userActivityAssertionID

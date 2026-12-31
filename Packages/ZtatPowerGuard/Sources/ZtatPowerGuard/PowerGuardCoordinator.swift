@@ -26,33 +26,31 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
 
     // MARK: - Persisted Preferences
     @Published public var selectedDuration: PowerGuardDuration {
-        didSet { PowerGuardDefaults.store.set(selectedDuration.rawValue, forKey: PowerGuardDefaultsKey.selectedDuration) }
+        didSet { defaults.set(selectedDuration.rawValue, forKey: PowerGuardDefaultsKey.selectedDuration) }
     }
     @Published public var keepFramebufferAwake: Bool {
         didSet {
-            PowerGuardDefaults.store.set(keepFramebufferAwake, forKey: PowerGuardDefaultsKey.keepFramebufferAwake)
-            reconcileFramebufferTimer()
+            defaults.set(keepFramebufferAwake, forKey: PowerGuardDefaultsKey.keepFramebufferAwake)
+            reconcileDisplayAssertion()
         }
     }
     @Published public var allowDisplaySleep: Bool {
         didSet {
-            PowerGuardDefaults.store.set(allowDisplaySleep, forKey: PowerGuardDefaultsKey.allowDisplaySleep)
-            if isIdleKeepAwakeActive {
-                refreshIdleAssertions()
-            }
+            defaults.set(allowDisplaySleep, forKey: PowerGuardDefaultsKey.allowDisplaySleep)
+            reconcileDisplayAssertion()
         }
     }
     @Published public var autoDimOnLidClose: Bool {
-        didSet { PowerGuardDefaults.store.set(autoDimOnLidClose, forKey: PowerGuardDefaultsKey.autoDimOnLidClose) }
+        didSet { defaults.set(autoDimOnLidClose, forKey: PowerGuardDefaultsKey.autoDimOnLidClose) }
     }
     @Published public var lowBatteryAutoRestore: Bool {
-        didSet { PowerGuardDefaults.store.set(lowBatteryAutoRestore, forKey: PowerGuardDefaultsKey.lowBatteryAutoRestore) }
+        didSet { defaults.set(lowBatteryAutoRestore, forKey: PowerGuardDefaultsKey.lowBatteryAutoRestore) }
     }
     @Published public var lowBatteryThreshold: Int {
-        didSet { PowerGuardDefaults.store.set(lowBatteryThreshold, forKey: PowerGuardDefaultsKey.lowBatteryThreshold) }
+        didSet { defaults.set(lowBatteryThreshold, forKey: PowerGuardDefaultsKey.lowBatteryThreshold) }
     }
     @Published public var restoreSleepOnQuit: Bool {
-        didSet { PowerGuardDefaults.store.set(restoreSleepOnQuit, forKey: PowerGuardDefaultsKey.restoreSleepOnQuit) }
+        didSet { defaults.set(restoreSleepOnQuit, forKey: PowerGuardDefaultsKey.restoreSleepOnQuit) }
     }
 
     public var isAnyGuardActive: Bool {
@@ -60,24 +58,29 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     }
 
     // MARK: - Private Engine State
+    private let system: PowerGuardSystem
+    private let defaults: UserDefaults
     private var systemSleepAssertionID: IOPMAssertionID = 0
     private var displaySleepAssertionID: IOPMAssertionID = 0
     private var expirationTimer: Timer?
-    private var framebufferGuardTimer: Timer?
     private var visibleTelemetryTimer: Timer?
     private var toastDismissTask: Task<Void, Never>?
     private var localKeyMonitor: Any?
     private var blackoutHotKeyRef: EventHotKeyRef?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var defaultCenterObservers: [NSObjectProtocol] = []
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var sessionLocked = false
     private var isPanelVisible = false
     private var started = false
     private var didAutoDimForLid = false
 
     private static var hotKeyHandlerRef: EventHandlerRef?
 
-    private init() {
-        let d = PowerGuardDefaults.store
+    init(system: PowerGuardSystem = PowerGuardSystem(), defaults: UserDefaults = PowerGuardDefaults.store) {
+        self.system = system
+        self.defaults = defaults
+        let d = defaults
         let savedDur = d.object(forKey: PowerGuardDefaultsKey.selectedDuration) as? TimeInterval ?? PowerGuardDuration.infinite.rawValue
         self.selectedDuration = PowerGuardDuration(rawValue: savedDur) ?? .infinite
         self.keepFramebufferAwake = d.object(forKey: PowerGuardDefaultsKey.keepFramebufferAwake) as? Bool ?? true
@@ -133,20 +136,22 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             NotificationCenter.default.removeObserver(obs)
         }
         defaultCenterObservers.removeAll()
+        for obs in sessionObservers {
+            DistributedNotificationCenter.default().removeObserver(obs)
+        }
+        sessionObservers.removeAll()
         expirationTimer?.invalidate()
-        framebufferGuardTimer?.invalidate()
         visibleTelemetryTimer?.invalidate()
         removeBlackoutRecoveryHooks()
 
         if isBlackoutActive || didAutoDimForLid {
-            DisplayBlackoutEngine.shared.disableBlackout(retryOnFailure: false)
+            _ = system.display.disableBlackout(retryOnFailure: false)
             isBlackoutActive = false
             didAutoDimForLid = false
         }
         releaseIdleAssertions()
-        DisplayBlackoutEngine.shared.releaseFramebufferWakeAssertion()
 
-        if restoreSleepOnQuit && (isClamshellLocked || PowerGuardDefaults.store.bool(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)) {
+        if restoreSleepOnQuit && (isClamshellLocked || defaults.bool(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)) {
             if ClamshellSudoEngine.shared.probeClamshellSudoSync() {
                 _ = ClamshellSudoEngine.shared.setSleepDisabledSync(false)
             }
@@ -345,9 +350,6 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         selectedDuration = chosen
         let exp: Date? = chosen == .infinite ? nil : Date().addingTimeInterval(chosen.rawValue)
         enableIdleKeepAwake(expiration: exp)
-        if keepFramebufferAwake {
-            DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
-        }
         setClamshellLock(true)
     }
 
@@ -357,14 +359,13 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         expirationDate = nil
 
         if isBlackoutActive || didAutoDimForLid {
-            _ = DisplayBlackoutEngine.shared.disableBlackout(retryOnFailure: true)
+            _ = system.display.disableBlackout(retryOnFailure: true)
             isBlackoutActive = false
             didAutoDimForLid = false
             removeBlackoutRecoveryHooks()
         }
         releaseIdleAssertions()
-        DisplayBlackoutEngine.shared.releaseFramebufferWakeAssertion()
-        reconcileFramebufferTimer()
+        reconcileDisplayAssertion()
 
         if isClamshellLocked || telemetry.sleepDisabledKernel {
             setClamshellLock(false, enforceLidSleepAfter: true)
@@ -381,7 +382,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             expirationTimer?.invalidate()
             expirationTimer = nil
             expirationDate = nil
-            reconcileFramebufferTimer()
+            reconcileDisplayAssertion()
             appendLog(ZtatL10n.tr("已关闭空闲防休眠断言", "Disabled idle sleep assertions"))
             publishSnapshot()
         } else {
@@ -405,7 +406,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
                 if res.success {
                     self.isClamshellLocked = enabled
                     self.needsManualSleepRecovery = false
-                    self.reconcileFramebufferTimer()
+                    self.reconcileDisplayAssertion()
                     self.appendLog(
                         enabled
                             ? ZtatL10n.tr("已锁定合盖不休眠 (pmset disablesleep 1)", "Clamshell lock enabled (pmset disablesleep 1)")
@@ -432,7 +433,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
 
     public func toggleBlackoutMode() {
         if isBlackoutActive {
-            _ = DisplayBlackoutEngine.shared.disableBlackout(retryOnFailure: true)
+            _ = system.display.disableBlackout(retryOnFailure: true)
             isBlackoutActive = false
             removeBlackoutRecoveryHooks()
             appendLog(ZtatL10n.tr("已退出物理熄屏并恢复屏幕亮度", "Exited physical blackout and restored brightness"))
@@ -442,7 +443,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             return
         }
 
-        if !PowerGuardDefaults.store.bool(forKey: PowerGuardDefaultsKey.hasShownBlackoutGuide) {
+        if !defaults.bool(forKey: PowerGuardDefaultsKey.hasShownBlackoutGuide) {
             let alert = NSAlert()
             alert.alertStyle = .informational
             alert.messageText = ZtatL10n.tr("即将开启物理熄屏挂机 (背光 0%)", "Enable Physical Blackout (0% Backlight)?")
@@ -454,7 +455,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             alert.addButton(withTitle: ZtatL10n.tr("取消", "Cancel"))
             NSApp.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            PowerGuardDefaults.store.set(true, forKey: PowerGuardDefaultsKey.hasShownBlackoutGuide)
+            defaults.set(true, forKey: PowerGuardDefaultsKey.hasShownBlackoutGuide)
         }
 
         // Automatically ensure idle keep-awake is active during blackout
@@ -463,7 +464,8 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             enableIdleKeepAwake(expiration: exp)
         }
 
-        if DisplayBlackoutEngine.shared.enableBlackout() {
+        if didAutoDimForLid || system.display.enableBlackout() {
+            didAutoDimForLid = false
             isBlackoutActive = true
             installBlackoutRecoveryHooks()
             appendLog(ZtatL10n.tr("已开启物理熄屏挂机 (0% 背光，按 Esc/⌘⌥B/F2 恢复)", "Physical blackout active (press Esc/⌘⌥B/F2 to restore)"))
@@ -520,44 +522,24 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     private func enableIdleKeepAwake(expiration: Date?) {
         refreshIdleAssertions()
         scheduleExpiration(expiration)
-        reconcileFramebufferTimer()
+        reconcileDisplayAssertion()
         appendLog(ZtatL10n.tr("已开启系统防休眠断言（\(selectedDuration.displayTitle)）", "Enabled idle sleep assertions (\(selectedDuration.displayTitle))"))
         publishSnapshot()
     }
 
     private func refreshIdleAssertions() {
         releaseIdleAssertions()
-        var sysID: IOPMAssertionID = 0
-        if IOPMAssertionCreateWithName(
-            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
-            IOPMAssertionLevel(kIOPMAssertionLevelOn),
-            "ztat PowerGuard System Keep-Awake" as CFString,
-            &sysID
-        ) == kIOReturnSuccess {
-            systemSleepAssertionID = sysID
-        }
-
-        if !allowDisplaySleep {
-            var dispID: IOPMAssertionID = 0
-            if IOPMAssertionCreateWithName(
-                kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
-                IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "ztat PowerGuard Display Keep-Awake" as CFString,
-                &dispID
-            ) == kIOReturnSuccess {
-                displaySleepAssertionID = dispID
-            }
-        }
-        isIdleKeepAwakeActive = (systemSleepAssertionID != 0 || displaySleepAssertionID != 0)
+        systemSleepAssertionID = system.createIdleAssertion(false)
+        isIdleKeepAwakeActive = systemSleepAssertionID != 0
     }
 
     private func releaseIdleAssertions() {
         if systemSleepAssertionID != 0 {
-            IOPMAssertionRelease(systemSleepAssertionID)
+            system.releaseIdleAssertion(systemSleepAssertionID)
             systemSleepAssertionID = 0
         }
         if displaySleepAssertionID != 0 {
-            IOPMAssertionRelease(displaySleepAssertionID)
+            system.releaseIdleAssertion(displaySleepAssertionID)
             displaySleepAssertionID = 0
         }
         isIdleKeepAwakeActive = false
@@ -580,46 +562,25 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         expirationTimer = t
     }
 
-    private func reconcileFramebufferTimer() {
-        framebufferGuardTimer?.invalidate()
-        framebufferGuardTimer = nil
-        guard isAnyGuardActive && keepFramebufferAwake else {
-            DisplayBlackoutEngine.shared.releaseFramebufferWakeAssertion()
-            return
+    private func reconcileDisplayAssertion() {
+        // This assertion can keep an already awake display from idling, but cannot wake it.
+        // A closed lid, a sleeping display and a locked session are not user activity.
+        let wantsDisplayHold = (isIdleKeepAwakeActive && !allowDisplaySleep)
+            || (isBlackoutActive && keepFramebufferAwake)
+        let shouldHold = wantsDisplayHold && !telemetry.lidClosed && !telemetry.displayAsleep
+            && !sessionLocked && !system.isSessionLocked()
+        if shouldHold, displaySleepAssertionID == 0 {
+            displaySleepAssertionID = system.createIdleAssertion(true)
+        } else if !shouldHold, displaySleepAssertionID != 0 {
+            system.releaseIdleAssertion(displaySleepAssertionID)
+            displaySleepAssertionID = 0
         }
-        // Lightweight 15s heartbeat (only while guard is active) to keep headless/clamshell framebuffer awake
-        let t = Timer(timeInterval: 15.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isAnyGuardActive, self.keepFramebufferAwake else { return }
-                if self.telemetry.lidClosed || self.telemetry.displayAsleep || self.isBlackoutActive {
-                    DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
-                }
-            }
-        }
-        t.tolerance = 3.0
-        RunLoop.main.add(t, forMode: .common)
-        framebufferGuardTimer = t
     }
 
-    private func handleHardwareEvent() {
-        let wasLidClosed = telemetry.lidClosed
+    func handleHardwareEvent() {
         refreshTelemetry()
 
-        // 1. Auto-dim built-in screen on lid close while clamshell lock is active
-        if autoDimOnLidClose && isClamshellLocked {
-            if telemetry.lidClosed && !wasLidClosed && !isBlackoutActive {
-                if DisplayBlackoutEngine.shared.enableBlackout() {
-                    didAutoDimForLid = true
-                    appendLog(ZtatL10n.tr("检测到合盖，已自动关闭内建屏幕背光", "Lid closed; dimmed built-in backlight"))
-                }
-            } else if !telemetry.lidClosed && wasLidClosed && didAutoDimForLid {
-                didAutoDimForLid = false
-                _ = DisplayBlackoutEngine.shared.disableBlackout(retryOnFailure: true)
-                appendLog(ZtatL10n.tr("检测到开盖，已自动恢复内建屏幕背光", "Lid opened; restored built-in backlight"))
-            }
-        }
-
-        // 2. Low-battery anti-overheat & anti-drain full cutoff
+        // Low-battery anti-overheat & anti-drain full cutoff
         if lowBatteryAutoRestore,
            isAnyGuardActive,
            !telemetry.isOnACPower,
@@ -635,9 +596,24 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         }
     }
 
-    public func refreshTelemetry() {
+    private func reconcileLidBrightness() {
+        if didAutoDimForLid, !telemetry.lidClosed {
+            didAutoDimForLid = false
+            _ = system.display.disableBlackout(retryOnFailure: true)
+            appendLog(ZtatL10n.tr("检测到开盖，已自动恢复内建屏幕背光", "Lid opened; restored built-in backlight"))
+        } else if autoDimOnLidClose, isClamshellLocked, telemetry.lidClosed,
+                  !didAutoDimForLid, !isBlackoutActive, system.display.enableBlackout() {
+            didAutoDimForLid = true
+            appendLog(ZtatL10n.tr("检测到合盖，已自动关闭内建屏幕背光", "Lid closed; dimmed built-in backlight"))
+        }
+    }
+
+    public func refreshTelemetry() { refreshTelemetry(displayAsleep: nil) }
+
+    private func refreshTelemetry(displayAsleep: Bool?) {
         let sudoReady = ClamshellSudoEngine.shared.isPasswordlessSudoReadyCached()
-        var next = HardwarePowerProbe.shared.snapshot(passwordlessSudoReady: sudoReady)
+        var next = system.snapshot(sudoReady)
+        if let displayAsleep { next.displayAsleep = displayAsleep }
         next.isClamshellSudoLegacyOnly = ClamshellSudoEngine.shared.isClamshellSudoLegacyOnlyCached()
         next.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         next.isHighPowerMode = telemetry.isHighPowerMode
@@ -648,19 +624,21 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             needsManualSleepRecovery = false
         }
 
-        if isBlackoutActive && DisplayBlackoutEngine.shared.reconcileExternalBrightnessChange() {
+        reconcileLidBrightness()
+        if isBlackoutActive && !next.lidClosed && !next.displayAsleep && system.display.reconcileExternalBrightnessChange() {
             isBlackoutActive = false
             removeBlackoutRecoveryHooks()
             appendLog(ZtatL10n.tr("检测到手动调亮屏幕，已自动退出熄屏状态", "Manual brightness increase detected; exited blackout"))
         }
+        reconcileDisplayAssertion()
         publishSnapshot()
     }
 
     private func recoverFromUncleanExitIfNeeded() {
-        if DisplayBlackoutEngine.shared.recoverFromCrashIfNeeded() {
+        if system.display.recoverFromCrashIfNeeded() {
             appendLog(ZtatL10n.tr("检测到上次异常退出处于熄屏状态，已自动恢复屏幕亮度", "Recovered built-in brightness after unclean exit"), isWarning: true)
         }
-        if PowerGuardDefaults.store.bool(forKey: PowerGuardDefaultsKey.sleepDisabledOwned) {
+        if defaults.bool(forKey: PowerGuardDefaultsKey.sleepDisabledOwned) {
             let root = HardwarePowerProbe.shared.readRootDomainState()
             if root.sleepDisabled {
                 Task { [weak self] in
@@ -683,9 +661,18 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
                     }
                 }
             } else {
-                PowerGuardDefaults.store.removeObject(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)
+                defaults.removeObject(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)
             }
         }
+    }
+
+    func handleScreensDidSleep() {
+        refreshTelemetry(displayAsleep: true)
+    }
+
+    func handleSessionLockChanged(_ locked: Bool) {
+        sessionLocked = locked
+        refreshTelemetry()
     }
 
     private func installWorkspaceObservers() {
@@ -693,14 +680,26 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         workspaceObservers.append(
             nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.refreshTelemetry()
-                    if self.isAnyGuardActive && self.keepFramebufferAwake {
-                        DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
-                    }
+                    self?.handleScreensDidSleep()
                 }
             }
         )
+        workspaceObservers.append(
+            nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshTelemetry(displayAsleep: false)
+                }
+            }
+        )
+        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            sessionObservers.append(DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name(name), object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSessionLockChanged(locked)
+                }
+            })
+        }
         workspaceObservers.append(
             nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in

@@ -52,7 +52,6 @@ case "on", "enable", "start":
         fputs("Error enabling clamshell lock: \(res.error ?? "unknown")\n", stderr)
         exit(1)
     }
-    DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
     if daemon {
         var sysID: IOPMAssertionID = 0
         var dispID: IOPMAssertionID = 0
@@ -77,12 +76,6 @@ case "on", "enable", "start":
         s2.setEventHandler(handler: cleanup)
         s1.resume()
         s2.resume()
-        let keepAlive = DispatchSource.makeTimerSource(queue: .main)
-        keepAlive.schedule(deadline: .now() + 15, repeating: 15, leeway: .seconds(3))
-        keepAlive.setEventHandler {
-            DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
-        }
-        keepAlive.resume()
         dispatchMain()
     } else {
         print("Clamshell lock enabled (pmset disablesleep 1).")
