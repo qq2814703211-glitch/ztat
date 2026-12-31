@@ -80,6 +80,8 @@ public final class ZtatStatsHost: ObservableObject {
     @Published public private(set) var settingsRevision: Int = 0
 
     private var isStarted: Bool = false
+    // ZTAT-PATCH: The host owns Carbon registrations across reload and shutdown.
+    private var popupHotKeys: PopupHotKeys?
     private var combinedView: CombinedView?
     // ZTAT-PATCH: Embedded settings views hosted inside ztat's single Unified Settings window (zero standalone SettingsWindow).
     private var embeddedDashboard: Dashboard?
@@ -166,6 +168,7 @@ public final class ZtatStatsHost: ObservableObject {
             }
         }
         combined.syncVisibility()
+        self.popupHotKeys = PopupHotKeys(modules: createdModules)
 
         self.installObservers()
         self.refreshSummaries()
@@ -179,6 +182,7 @@ public final class ZtatStatsHost: ObservableObject {
         }
         self.observers.removeAll()
 
+        self.popupHotKeys = nil
         modules.forEach { $0.terminate() }
         VitalsPopoverWindow.shared.dismiss()
         Module.customPopupToggleHandler = nil
@@ -218,6 +222,7 @@ public final class ZtatStatsHost: ObservableObject {
         }
 
         self.combinedView?.syncVisibility()
+        self.popupHotKeys?.refresh()
         self.refreshSummaries()
         NotificationCenter.default.post(name: .ztatStatsDidChange, object: nil)
     }
@@ -237,6 +242,7 @@ public final class ZtatStatsHost: ObservableObject {
         self.isCombinedModulesEnabled = enabled
         NotificationCenter.default.post(name: .toggleOneView, object: nil, userInfo: nil)
         self.combinedView?.syncVisibility()
+        self.popupHotKeys?.refresh()
         self.refreshSummaries()
         NotificationCenter.default.post(name: .ztatStatsDidChange, object: nil)
     }
@@ -250,6 +256,7 @@ public final class ZtatStatsHost: ObservableObject {
             self.liveBadges.removeValue(forKey: module.config.name)
         }
         self.combinedView?.syncVisibility()
+        self.popupHotKeys?.refresh()
         self.refreshSummaries()
         NotificationCenter.default.post(name: .ztatStatsDidChange, object: nil)
     }
@@ -384,6 +391,7 @@ public final class ZtatStatsHost: ObservableObject {
         if wasStarted {
             VitalsPopoverWindow.shared.dismiss()
             self.setEmbeddedSettingsTarget(nil)
+            self.popupHotKeys = nil
             modules.forEach { $0.terminate() }
             self.combinedView?.disable()
             self.combinedView = nil
@@ -458,6 +466,7 @@ public final class ZtatStatsHost: ObservableObject {
             }
         }
         combined.syncVisibility()
+        self.popupHotKeys = PopupHotKeys(modules: createdModules)
         self.isStarted = true
         if self.observers.isEmpty {
             self.installObservers()

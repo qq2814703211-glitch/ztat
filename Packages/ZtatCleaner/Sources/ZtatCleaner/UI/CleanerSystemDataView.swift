@@ -10,6 +10,7 @@ import ZtatCore
 
 private enum SystemDataSubTab: String, CaseIterable, Identifiable {
     case categories
+    case compress
     case projects
     case history
 
@@ -18,6 +19,7 @@ private enum SystemDataSubTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .categories: return ZtatL10n.tr("分类透视", "Categories")
+        case .compress: return ZtatL10n.tr("可压缩", "Compress")
         case .projects: return ZtatL10n.tr("项目占用", "Projects")
         case .history: return ZtatL10n.tr("趋势与回涨", "Trends")
         }
@@ -79,13 +81,31 @@ struct CleanerSystemDataView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        overviewCard
-                        spacePlanStrip
+                        // ZTAT-PATCH: Keep navigation compact while inspecting individual rows.
+                        if activeTab == .categories && expandedCategories.isEmpty && searchText.isEmpty {
+                            overviewCard
+                        } else {
+                            HStack {
+                                Text(ZtatL10n.tr("已识别系统数据", "Unpacked System Data"))
+                                Spacer()
+                                Text(CleanerFormatters.bytes(controller.totalMeasuredBytes)).monospacedDigit()
+                            }.font(.headline)
+                        }
+                        if activeTab != .compress { spacePlanStrip.disabled(controller.isMutating || controller.isScanning) }
                         tabControlBar
 
                         switch activeTab {
                         case .categories:
                             categoriesContent
+                        case .compress:
+                            LazyVStack(spacing: 6) {
+                                let candidates = filteredSummaries.flatMap(\.items).filter { $0.isCompressible && $0.path != nil }
+                                if candidates.isEmpty {
+                                    Text(ZtatL10n.tr("没有可压缩的目录。", "No folders available to compress."))
+                                        .foregroundStyle(.secondary)
+                                }
+                                ForEach(candidates) { item in itemRow(item) }
+                            }
                         case .projects:
                             projectsContent
                         case .history:
@@ -96,7 +116,7 @@ struct CleanerSystemDataView: View {
                 }
 
                 Divider()
-                actionFooterBar
+                if activeTab != .compress { actionFooterBar }
             }
 
             if settings.isConsoleOpen {
@@ -184,6 +204,7 @@ struct CleanerSystemDataView: View {
                     )
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(controller.isMutating)
                 .controlSize(.small)
             }
         }
@@ -312,11 +333,13 @@ struct CleanerSystemDataView: View {
                 VStack(spacing: 1) {
                     Text(CleanerFormatters.bytes(controller.totalSafeBytes))
                         .font(.system(size: 14, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.green)
+                        .minimumScaleFactor(0.65)
+                        .lineLimit(1)
                     Text(ZtatL10n.tr("安全可释放", "Safe to Free"))
                         .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                }
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.frame(width: 66)
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -444,7 +467,7 @@ struct CleanerSystemDataView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(maxWidth: 280)
+            .frame(maxWidth: 330)
 
             Spacer()
 
@@ -566,7 +589,7 @@ struct CleanerSystemDataView: View {
 
             if isExpanded {
                 Divider()
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(summary.items) { item in
                         itemRow(item)
                         if item.id != summary.items.last?.id {
@@ -589,13 +612,17 @@ struct CleanerSystemDataView: View {
     private func itemRow(_ item: SystemDataItem) -> some View {
         let isSelected = controller.selectedItemIDs.contains(item.id)
         return HStack(spacing: 10) {
-            if item.action.isActionable {
+            if activeTab == .compress {
+                EmptyView()
+            } else if item.action.isActionable {
                 Toggle("", isOn: Binding(
                     get: { isSelected },
                     set: { _ in controller.toggleSelection(for: item) }
                 ))
                 .labelsHidden()
                 .toggleStyle(.checkbox)
+                .accessibilityLabel(item.title)
+                .disabled(controller.isMutating || controller.isScanning)
             } else {
                 Image(systemName: "lock.fill")
                     .font(.caption2)
@@ -630,6 +657,10 @@ struct CleanerSystemDataView: View {
 
             Spacer()
 
+            if controller.pendingReclaims.contains(item.id) {
+                Text(ZtatL10n.tr("清理中", "Pending"))
+                    .font(.caption)
+            }
             if item.isCompressible, item.path != nil {
                 Button {
                     Task { await controller.compressItem(item, host: host) }
@@ -643,7 +674,7 @@ struct CleanerSystemDataView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .disabled(controller.isCompressingID != nil)
+                .disabled(controller.isMutating || controller.isScanning)
                 .help(ZtatL10n.tr("使用 APFS 透明压缩减小占用，文件保持原地可读", "Compress transparently with APFS ditto; files stay readable in place"))
             }
 
@@ -860,7 +891,7 @@ struct CleanerSystemDataView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(controller.selectedItems.isEmpty || controller.isReclaiming)
+            .disabled(controller.selectedItems.isEmpty || controller.isMutating || controller.isScanning)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

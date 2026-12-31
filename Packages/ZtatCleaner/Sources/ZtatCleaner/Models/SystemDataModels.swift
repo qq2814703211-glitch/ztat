@@ -148,6 +148,7 @@ public enum SystemDataAction: Hashable, Sendable {
     case pruneOlderThan(directory: URL, days: Int)
     /// Run a verified CLI tool command (e.g. `xcrun simctl`, `ollama rm`, `docker system prune`).
     case toolCommand(executable: String, arguments: [String], displayCommand: String)
+    case dockerPrune(binary: String, endpoint: String, engine: String, resource: String)
     /// Thin local APFS Time Machine snapshots by a bounded byte amount via `tmutil thinlocalsnapshots`.
     case thinSnapshots(bytes: Int64)
     /// Delete a specific Time Machine local snapshot date stamp via `tmutil deletelocalsnapshots`.
@@ -171,6 +172,8 @@ public enum SystemDataAction: Hashable, Sendable {
             return "Prune regular files > \(days)d in \(dir.path)"
         case .toolCommand(_, _, let display):
             return display
+        case .dockerPrune(_, let endpoint, _, let resource):
+            return "docker --host \(endpoint) \(resource) prune -af"
         case .thinSnapshots(let bytes):
             return "tmutil thinlocalsnapshots / \(bytes) 4"
         case .deleteSnapshot(let stamp):

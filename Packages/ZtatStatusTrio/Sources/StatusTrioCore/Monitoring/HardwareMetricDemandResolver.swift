@@ -13,15 +13,23 @@ enum HardwareMetricDemandResolver {
         var enabledRingSlots: Set<HardwareRingSlot>
         var showsHardwareSummaryRow: Bool
         var enabledSummaryMetrics: Set<HardwareSummaryMetric>
+        var showsCPUFrequency: Bool
+        /// The RAM ring's value semantics. Pressure mode reads the pressure
+        /// percentage, so it is the only mode that needs that sample.
+        var memoryRingDisplayMode: MemoryRingDisplayMode
 
         init(showsHardwareRings: Bool,
              enabledRingSlots: Set<HardwareRingSlot>,
              showsHardwareSummaryRow: Bool,
-             enabledSummaryMetrics: Set<HardwareSummaryMetric>) {
+             enabledSummaryMetrics: Set<HardwareSummaryMetric>,
+             showsCPUFrequency: Bool = false,
+             memoryRingDisplayMode: MemoryRingDisplayMode = .used) {
             self.showsHardwareRings = showsHardwareRings
             self.enabledRingSlots = enabledRingSlots
             self.showsHardwareSummaryRow = showsHardwareSummaryRow
             self.enabledSummaryMetrics = enabledSummaryMetrics
+            self.showsCPUFrequency = showsCPUFrequency
+            self.memoryRingDisplayMode = memoryRingDisplayMode
         }
     }
 
@@ -40,10 +48,16 @@ enum HardwareMetricDemandResolver {
                     metrics.insert(.gpuTemperature)
                 case .ram:
                     metrics.insert(.memoryUsage)
+                    if inputs.memoryRingDisplayMode == .pressure {
+                        metrics.insert(.memoryPressure)
+                    }
                 case .ssd:
                     break
                 }
             }
+        }
+        if inputs.showsCPUFrequency {
+            metrics.insert(.cpuFrequency)
         }
         if inputs.showsHardwareSummaryRow {
             for item in inputs.enabledSummaryMetrics {
@@ -68,15 +82,19 @@ enum HardwareMetricDemandResolver {
     static func detailMetrics(for kind: HardwareDetailKind) -> Set<HardwareMetricID> {
         switch kind {
         case .cpu:
-            return [.cpuUsage, .cpuTemperature]
+            return [.cpuUsage, .cpuTemperature, .cpuFrequency]
         case .gpu:
             return [.gpuUsage, .gpuTemperature]
         case .memory:
-            return [.memoryUsage]
+            // The page shows the pressure percentage beside the level, so it
+            // needs the discrete pressure reading as well as the usage sample.
+            // The used-bytes sample keeps the page's "Used" figure on the same
+            // live tick as its percentage instead of a restored payload.
+            return [.memoryUsage, .memoryUsedBytes, .memoryPressure]
         case .network:
             return [.networkDownload, .networkUpload]
         case .disk:
-            return [.diskRead, .diskWrite]
+            return [.diskRead, .diskWrite, .diskUsedBytes, .diskFreeBytes]
         case .fan:
             return [.fanRPM(index: 0), .cpuTemperature, .gpuTemperature, .batteryTemperature]
         }

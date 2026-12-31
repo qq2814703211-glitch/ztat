@@ -20,7 +20,8 @@ struct NotchNotificationStrings {
 extension FeatureStrings {
     static func notchNotifications(_ language: AppLanguage) -> NotchNotificationStrings {
         switch language {
-        case .enUS: return NotchNotificationStrings(
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS: return NotchNotificationStrings(
             title: "Notifications",
             description: "New system notifications in the Dynamic Island.",
             privacy: "Show new visible banners only. Messages stay in memory and are cleared when you lock this Mac or turn this off.",

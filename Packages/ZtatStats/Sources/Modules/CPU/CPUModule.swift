@@ -10,7 +10,7 @@ import Cocoa
 // ZTAT-PATCH: SwiftPM module rename Kit -> StatsKit
 import StatsKit
 
-public struct CPU_Load: Codable, RemoteType {
+public struct CPU_Load: Codable, RemoteType, HistoryValues {
     public var totalUsage: Double = 0
     var usagePerCore: [Double] = []
     var usageECores: Double? = nil
@@ -21,6 +21,10 @@ public struct CPU_Load: Codable, RemoteType {
     var userLoad: Double = 0
     var idleLoad: Double = 0
     
+    public var historyValues: [String: Double] {
+        ["usage": self.totalUsage]
+    }
+
     public func remote() -> String? {
         var string = "1,1,\((self.totalUsage * 10000).rounded() / 10000),\(self.usagePerCore.count)"
         for c in self.usagePerCore {
@@ -143,7 +147,7 @@ public class CPU: Module {
         )
         guard self.available else { return }
         
-        self.loadReader = LoadReader(.CPU) { [weak self] value in
+        self.loadReader = LoadReader(.CPU, history: true) { [weak self] value in
             self?.loadCallback(value)
         }
         self.processReader = ProcessReader(.CPU) { [weak self] value in

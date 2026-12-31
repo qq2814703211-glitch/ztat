@@ -14,8 +14,9 @@ final class SkyLightOperator {
     private typealias SLSShowSpacesFunc = @convention(c) (Int32, CFArray) -> Int32
     private typealias SLSSpaceAddWindowsAndRemoveFromSpacesFunc = @convention(c) (Int32, Int32, CFArray, Int32) -> Int32
 
-    private let connection: Int32
-    private let space: Int32
+    // ZTAT-PATCH: Allow the lock-screen widget manager to hide only this space.
+    let connection: Int32
+    let space: Int32
     private let addWindowsFunc: SLSSpaceAddWindowsAndRemoveFromSpacesFunc?
 
     private init() {

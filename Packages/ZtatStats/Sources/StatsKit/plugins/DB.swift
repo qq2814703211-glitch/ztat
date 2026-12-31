@@ -352,7 +352,7 @@ public class DB {
             }
         } else if let object = object as? [String: Any] {
             for (key, value) in object {
-                self.historyValues(value, path: "\(path)/field:\(self.historyPath(key))", values: &values)
+                self.historyValues(value, path: "\(path)/field:\(DB.historyPath(key))", values: &values)
             }
         } else if let array = object as? [Any] {
             let identifiers = array.map { ($0 as? [String: Any]).flatMap { self.historyIdentity($0) } }
@@ -362,7 +362,7 @@ public class DB {
             for (index, value) in array.enumerated() {
                 if value is [String: Any] {
                     guard let identifier = identifiers[index], counts[identifier] == 1 else { continue }
-                    self.historyValues(value, path: "\(path)/item:\(self.historyPath(identifier))", values: &values)
+                    self.historyValues(value, path: "\(path)/item:\(DB.historyPath(identifier))", values: &values)
                 } else {
                     self.historyValues(value, path: "\(path)/index:\(index)", values: &values)
                 }
@@ -370,7 +370,8 @@ public class DB {
         }
     }
 
-    private func historyPath(_ value: String) -> String {
+    // ZTAT-PATCH: Expose escaped history keys to preview charts, without LevelDB.
+    internal static func historyPath(_ value: String) -> String {
         value.replacingOccurrences(of: "~", with: "~0").replacingOccurrences(of: "/", with: "~1")
     }
 

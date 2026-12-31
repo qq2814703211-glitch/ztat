@@ -232,7 +232,7 @@ enum DockIconRenderer {
         else { return nil }
 
         let margin = chargingEffectInkMargin(strokeScale: ring.strokeScale)
-        let ink = StatusIconGeometry.batteryTrack()
+        let ink = StatusIconGeometry.batteryTrack(shape: ring.shape)
             .boundingBoxOfPath
             .insetBy(dx: -margin, dy: -margin)
         let tile = CGRect(x: 0, y: 0, width: CGFloat(pixelLength), height: CGFloat(pixelLength))
@@ -385,7 +385,10 @@ enum DockIconRenderer {
             criticalColor: StatusIconRenderer.defaultCriticalColor,
             statusPalette: .resolved(dark: backgroundStyle == .dark),
             phase: phase,
-            regions: regions
+            regions: regions,
+            topIndicatorLift: body == .rounded
+                ? StatusIconGeometry.batteryTopIndicatorDockLift
+                : 0
         )
         context.restoreGState()
         guard didDraw, let output = context.makeImage() else { return nil }

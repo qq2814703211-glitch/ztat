@@ -24,6 +24,20 @@ struct ProcessMetadata: Sendable, Equatable {
     let name: String
     let executablePath: String?
     let responsiblePID: Int32?
+    /// Used only for the energy reader's verified parent-chain fallback.
+    let parentPID: Int32?
+
+    init(identity: ProcessIdentity,
+         name: String,
+         executablePath: String?,
+         responsiblePID: Int32?,
+         parentPID: Int32? = nil) {
+        self.identity = identity
+        self.name = name
+        self.executablePath = executablePath
+        self.responsiblePID = responsiblePID
+        self.parentPID = parentPID
+    }
 }
 
 /// A running application as reported by NSWorkspace.
@@ -55,16 +69,40 @@ struct ProcessAppResolution: Equatable, Sendable {
     let identity: TopAppIdentity
     let name: String
     let applicationPath: String?
+
+    var isApplication: Bool {
+        if case .application = identity { return true }
+        return false
+    }
 }
 
 /// One ranked row. Network rows use `value` for download bytes/second and
-/// `upload` for upload bytes/second; every other metric leaves `upload` nil.
+/// `upload` for upload bytes/second; memory rows use `value` for physical
+/// footprint (RSS when the kernel denies footprint access) and
+/// `secondaryValue` for resident memory. Every other metric leaves both nil.
 struct TopAppRow: Equatable, Identifiable, Sendable {
     let id: TopAppIdentity
     let name: String
     let applicationPath: String?
     let value: Double
     let upload: Double?
+    /// The second measurement shown beside `value` (currently resident bytes on
+    /// the memory page). Nil for every metric that has only one column.
+    let secondaryValue: Double?
+
+    init(id: TopAppIdentity,
+         name: String,
+         applicationPath: String?,
+         value: Double,
+         upload: Double?,
+         secondaryValue: Double? = nil) {
+        self.id = id
+        self.name = name
+        self.applicationPath = applicationPath
+        self.value = value
+        self.upload = upload
+        self.secondaryValue = secondaryValue
+    }
 }
 
 /// One process's contribution before application grouping.
@@ -72,11 +110,14 @@ struct ProcessUsageSample: Sendable, Equatable {
     let metadata: ProcessMetadata
     let value: Double
     let upload: Double?
+    let secondaryValue: Double?
 
-    init(metadata: ProcessMetadata, value: Double, upload: Double? = nil) {
+    init(metadata: ProcessMetadata, value: Double, upload: Double? = nil,
+         secondaryValue: Double? = nil) {
         self.metadata = metadata
         self.value = value
         self.upload = upload
+        self.secondaryValue = secondaryValue
     }
 }
 

@@ -90,7 +90,8 @@ enum NotchClipboardCardSize: String, CaseIterable, Identifiable {
 extension FeatureStrings {
     static func notchClipboardSize(_ language: AppLanguage) -> NotchClipboardSizeStrings {
         switch language {
-        case .enUS: return NotchClipboardSizeStrings(
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS: return NotchClipboardSizeStrings(
             entrySize: "Entry size",
             compact: "Compact",
             comfortable: "Comfortable",

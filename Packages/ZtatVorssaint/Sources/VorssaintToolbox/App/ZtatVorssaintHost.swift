@@ -118,12 +118,12 @@ public final class ZtatVorssaintHost: ObservableObject {
         FeatureRuntime.shared.syncAtLaunch()
 
         // Re-sync only non-overlapping features when TCC permissions flip.
-        Permissions.shared.$accessibility
+        Permissions.shared.$accessibilityScope
             .removeDuplicates()
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { _ in
-                FeatureRuntime.shared.sync([
+                var features: [AppFeature] = [
                     .scrollInverter, .scrollHorizontal, .scrollZoom, .focusFollowsMouse,
                     .smoothScroll, .linearScroll, .scrollSpeed, .mouseNavigation,
                     .mouseButtonShortcuts, .middleClick, .mouseClickDebounce,
@@ -131,16 +131,13 @@ public final class ZtatVorssaintHost: ObservableObject {
                     .switcher, .dockPreview, .dockClick, .windowMaximizer, .windowLayout,
                     .autoQuit, .spacesOrder, .finderCutPaste, .finderRename, .shelf,
                     .mixer, .musicBlock, .brightness, .radialMenu,
-                ])
-            }
-            .store(in: &cancellables)
-
-        Permissions.shared.$fullDiskAccess
-            .removeDuplicates()
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { _ in
-                FeatureRuntime.shared.sync([.uninstaller])
+                ]
+                // ZTAT-PATCH: Do not re-arm input handlers during a cleaning session.
+                if AppFeature.cleaningMode.isAvailable && CleaningModeManager.shared.isActive {
+                    features.removeAll { [.keyboardDebounce, .mouseClickDebounce, .middleClick,
+                                          .mouseNavigation, .mouseButtonShortcuts, .radialMenu].contains($0) }
+                }
+                FeatureRuntime.shared.sync(features)
             }
             .store(in: &cancellables)
 
@@ -205,6 +202,37 @@ public final class ZtatVorssaintHost: ObservableObject {
         )
     }
 
+    // ZTAT-PATCH: The standalone delegate is not the app delegate here. Preserve
+    // the recorder's asynchronous barrier without starting an unused service.
+    private var preparingTermination = false
+    public func prepareTermination(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard isStarted else { return .terminateNow }
+        guard !preparingTermination else { return .terminateLater }
+        let runtime = FeatureRuntime.shared
+        let recorder = ScreenRecorderService.initializedInstance
+        if recorder?.shouldCancelTerminationForVideo() == true {
+            runtime.cancelRelaunch()
+            return .terminateCancel
+        }
+        _ = ScreenCaptureService.initializedInstance?.cancelCountdownIfActive()
+        InputSourceBorrow.restore()
+        if let recorder, recorder.beginTermination() {
+            preparingTermination = true
+            recorder.finishAudioBeforeTermination { [weak self] in
+                let accepted = runtime.prepareRelaunchIfRequested()
+                if !accepted { recorder.cancelTermination() }
+                self?.preparingTermination = false
+                sender.reply(toApplicationShouldTerminate: accepted)
+            }
+            return .terminateLater
+        }
+        guard runtime.prepareRelaunchIfRequested() else {
+            recorder?.cancelTermination()
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
     /// Stop ONLY services that were actually started during this session.
     public func stop() {
         guard isStarted else { return }
@@ -217,6 +245,7 @@ public final class ZtatVorssaintHost: ObservableObject {
         cancellables.removeAll()
         statusController?.stop()
         statusController = nil
+        InputSourceBorrow.restore()
         FeatureRuntime.shared.stopStartedServices()
     }
 

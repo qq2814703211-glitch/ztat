@@ -7,6 +7,13 @@ struct IconRGBA: Codable, Equatable, Hashable, Sendable {
     var alpha: Double
 
     static let white = Self(red: 1, green: 1, blue: 1, alpha: 1)
+    /// Sentinel meaning "主色" — resolve to the system foreground ink at draw
+    /// time (white in a dark appearance, black in a light one). Alpha 0 is not
+    /// reachable from any picker in this app (they are all opacity-disabled), so
+    /// it is a safe reserved value and needs no schema change.
+    static let primaryAdaptive = Self(red: 0, green: 0, blue: 0, alpha: 0)
+
+    var isPrimaryAdaptive: Bool { self == Self.primaryAdaptive }
 
     /// Converts the picker's HSB components into a drawable RGB colour. Used by
     /// the icon ring, which paints a concrete colour rather than carrying the
@@ -51,6 +58,10 @@ enum IconSemanticColorRole: String, Codable, CaseIterable, Hashable, Sendable {
     case critical
     case lowPower
     case powered
+    /// Connected to power without charging (#389). Separate from `powered` so a
+    /// slot using semantic overrides can colour the two states differently,
+    /// matching the battery-status palette.
+    case connected
     case bluetooth
 }
 
@@ -139,6 +150,8 @@ struct IconAppearanceConfiguration: Codable, Equatable, Sendable {
     var bluetoothIconColor: BluetoothIconColorConfiguration
     /// The marker style for the input-source centre (#297).
     var inputSourceMarkerStyle: InputSourceMarkerStyle
+    /// The letter-case display for English input-source layouts.
+    var inputSourceCaseDisplay: InputSourceCaseDisplay
     /// The Bluetooth glyph scale, carried separately from the generic centre
     /// scale so a pinned glyph keeps its own size.
     var bluetoothSymbolScale: Double
@@ -151,7 +164,7 @@ struct IconAppearanceConfiguration: Codable, Equatable, Sendable {
     var airPodsSingleArcColor: BluetoothIconColorConfiguration
 
     enum CodingKeys: String, CodingKey {
-        case outerRing, center, footer, bluetoothIconColor, inputSourceMarkerStyle, bluetoothSymbolScale
+        case outerRing, center, footer, bluetoothIconColor, inputSourceMarkerStyle, inputSourceCaseDisplay, bluetoothSymbolScale
         case batteryStatusColors
         case airPodsLeftArcColor, airPodsRightArcColor, airPodsSingleArcColor
     }
@@ -162,6 +175,7 @@ struct IconAppearanceConfiguration: Codable, Equatable, Sendable {
         footer: .classic,
         bluetoothIconColor: .classic,
         inputSourceMarkerStyle: .systemIcon,
+        inputSourceCaseDisplay: .follow,
         bluetoothSymbolScale: BluetoothAudioIconOptions.defaultSymbolScale,
         batteryStatusColors: .classic,
         airPodsLeftArcColor: .init(storageValue: "blue"),
@@ -175,6 +189,7 @@ struct IconAppearanceConfiguration: Codable, Equatable, Sendable {
         footer: FooterAppearance,
         bluetoothIconColor: BluetoothIconColorConfiguration = .classic,
         inputSourceMarkerStyle: InputSourceMarkerStyle = .systemIcon,
+        inputSourceCaseDisplay: InputSourceCaseDisplay = .follow,
         bluetoothSymbolScale: Double = BluetoothAudioIconOptions.defaultSymbolScale,
         batteryStatusColors: BatteryStatusColorsConfiguration = .classic,
         airPodsLeftArcColor: BluetoothIconColorConfiguration = .init(storageValue: "blue"),
@@ -186,6 +201,7 @@ struct IconAppearanceConfiguration: Codable, Equatable, Sendable {
         self.footer = footer
         self.bluetoothIconColor = bluetoothIconColor
         self.inputSourceMarkerStyle = inputSourceMarkerStyle
+        self.inputSourceCaseDisplay = inputSourceCaseDisplay
         self.bluetoothSymbolScale = bluetoothSymbolScale
         self.batteryStatusColors = batteryStatusColors
         self.airPodsLeftArcColor = airPodsLeftArcColor
@@ -204,6 +220,9 @@ struct IconAppearanceConfiguration: Codable, Equatable, Sendable {
         inputSourceMarkerStyle = try container.decodeIfPresent(
             InputSourceMarkerStyle.self, forKey: .inputSourceMarkerStyle
         ) ?? .systemIcon
+        inputSourceCaseDisplay = try container.decodeIfPresent(
+            InputSourceCaseDisplay.self, forKey: .inputSourceCaseDisplay
+        ) ?? .follow
         bluetoothSymbolScale = try container.decodeIfPresent(
             Double.self, forKey: .bluetoothSymbolScale
         ) ?? BluetoothAudioIconOptions.defaultSymbolScale

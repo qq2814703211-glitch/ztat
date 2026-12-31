@@ -1,52 +1,143 @@
 import AppKit
 import SwiftUI
 
-/// Per-state choices stay editable when state colouring is off, so switching it
-/// off never discards a saved palette.
+/// Per-state choices are disabled while state colouring is off, with a note that
+/// the saved palette is reused once state colouring is turned back on.
 struct BatteryStatusColorsView: View {
-    @ObservedObject var store: SettingsStore
+    /// Per-role colours are layered fields; the box resolves the icon being
+    /// edited (the main icon, or one instance).
+    @ObservedObject var context: IconEditorContextBox
+    /// Effective value of the shared "black & white when charging or on power"
+    /// option. While state colouring is on and this is on, charging and connected
+    /// draw the foreground colour, so those rows are disabled and explained.
+    let monochromeCharging: Bool
+    /// See `BatteryStatusColorsGroup.showsReferenceDetails`.
+    var showsReferenceDetails: Bool = true
+    /// The trailing description + "reset all" block. The shared group renders
+    /// its own copy at the bottom of the card, below the critical-threshold row,
+    /// so it passes `false` here; standalone users keep it.
+    var showsFooter: Bool = true
     @EnvironmentObject private var localization: Localization
 
     var body: some View {
+        let statusColorsEnabled = context.context.usesBatteryStatusColors
         ForEach(BatteryStatusColorRole.allCases, id: \.self) { role in
+            let reasonKey = role.disabledExplanationKey(
+                statusColorsEnabled: statusColorsEnabled,
+                monochromeCharging: monochromeCharging
+            )
+            let isDimmed = reasonKey != nil
             SettingsDivider()
             BatteryStatusColorRow(
                 role: role,
-                selection: selectionBinding(for: role)
+                selection: selectionBinding(for: role),
+                showsReferenceDetails: showsReferenceDetails,
+                isDimmed: isDimmed
             )
+            .disabled(isDimmed)
+            // A disabled row no longer reacts to its own controls, so keep a
+            // transparent layer above it to explain the disabled state on click
+            // (and as a hover tooltip) instead of silently swallowing the click.
+            .overlay {
+                if let reasonKey {
+                    DisabledRowExplanation(reason: localization.string(reasonKey))
+                }
+            }
+            if statusColorsEnabled && monochromeCharging && role == .connected {
+                SettingsHintRow(text: localization.string(.settingsBatteryColorsMonochromeOverride))
+            }
+        }
+        if !statusColorsEnabled {
+            SettingsHintRow(text: localization.string(.settingsBatteryColorsInactive))
         }
 
+        if showsFooter {
         SettingsDivider()
         VStack(alignment: .leading, spacing: 8) {
-            if !store.usesBatteryStatusColors {
-                Text(localization.string(.settingsBatteryColorsInactive))
-                    .foregroundStyle(.secondary)
-            }
             Text(localization.string(.settingsBatteryColorsReferenceDescription))
                 .foregroundStyle(.secondary)
             Button(localization.string(.settingsBatteryColorsResetAll)) {
-                store.batteryStatusColors = .standard
+                context.context.batteryStatusColors = .standard
             }
-            .disabled(!store.batteryStatusColors.hasOverrides)
+            .disabled(!context.context.batteryStatusColors.hasOverrides)
         }
         .font(.caption)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, SettingsMetrics.dividerInset)
         .padding(.trailing, SettingsMetrics.rowPaddingH)
         .padding(.vertical, SettingsMetrics.rowPaddingV)
+        }
     }
 
     private func selectionBinding(for role: BatteryStatusColorRole) -> Binding<BatteryStatusColorSelection> {
         Binding(
-            get: { store.batteryStatusColors.selection(for: role) },
-            set: { store.batteryStatusColors.setSelection($0, for: role) }
+            get: { context.context.batteryStatusColors.selection(for: role) },
+            set: {
+                var colors = context.context.batteryStatusColors
+                colors.setSelection($0, for: role)
+                context.context.batteryStatusColors = colors
+            }
         )
+    }
+}
+
+extension BatteryStatusColorRole {
+    /// The roles whose drawn colour is replaced by the foreground when the
+    /// black-and-white charging option is on.
+    var isCoveredByMonochromeCharging: Bool {
+        self == .charging || self == .connected
+    }
+
+    /// Why this colour row cannot be edited right now, or nil when it is active.
+    /// Turning off all state colouring is the wider reason, so it wins over the
+    /// monochrome-charging lock on the charging and connected rows.
+    func disabledExplanationKey(
+        statusColorsEnabled: Bool,
+        monochromeCharging: Bool
+    ) -> LocalizationKey? {
+        if !statusColorsEnabled { return .settingsBatteryColorsInactive }
+        if monochromeCharging && isCoveredByMonochromeCharging {
+            return .settingsBatteryColorsMonochromeOverride
+        }
+        return nil
+    }
+}
+
+/// Transparent hit area over a disabled colour row. SwiftUI disables the row's
+/// controls without explaining why, so a click opens a native popover with the
+/// same message shown under the colour list; hovering shows it as a tooltip.
+private struct DisabledRowExplanation: View {
+    let reason: String
+    @State private var isPresented = false
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { isPresented = true }
+            .popover(isPresented: $isPresented) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text(reason)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14)
+                .frame(width: 320, alignment: .leading)
+            }
+            .help(reason)
     }
 }
 
 private struct BatteryStatusColorRow: View {
     let role: BatteryStatusColorRole
     @Binding var selection: BatteryStatusColorSelection
+    let showsReferenceDetails: Bool
+    /// `.disabled` dims the controls an AppKit bridge draws, but not this
+    /// row's leading glyph tile or title; callers dim those here too.
+    let isDimmed: Bool
     @EnvironmentObject private var localization: Localization
     @Environment(\.colorScheme) private var colorScheme
 
@@ -59,22 +150,33 @@ private struct BatteryStatusColorRow: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsRow(
                 symbol,
-                tint: Color(cgColor: (colorScheme == .dark ? dark : light).color),
+                tint: isDimmed
+                    ? .secondary
+                    : Color(cgColor: (colorScheme == .dark ? dark : light).color),
                 title: title
             ) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Button {
+                        selection = .primary
+                    } label: {
+                        AdaptiveInkSwatch(isSelected: {
+                            if case .primary = selection { return true }
+                            return false
+                        }())
+                    }
+                    .buttonStyle(.plain)
+                    .help(localization.string(.settingsColorsPrimaryHint))
+                    .accessibilityLabel("\(title), \(localization.string(.settingsColorsPrimary))")
                     systemSwatch
                     ForEach(BatteryStatusColorPreset.allCases, id: \.self) { preset in
                         presetSwatch(preset)
                     }
-                    ColorPicker(
-                        localization.string(.settingsBatteryColorsCustom),
+                    CompactColorPicker(
+                        label: "\(title), \(localization.string(.settingsBatteryColorsCustom))",
                         selection: customColorBinding(startingFrom: light),
-                        supportsOpacity: false
+                        width: 40,
+                        height: 22
                     )
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityLabel("\(title), \(localization.string(.settingsBatteryColorsCustom))")
                     Button {
                         selection = .system
                     } label: {
@@ -87,7 +189,9 @@ private struct BatteryStatusColorRow: View {
                     .accessibilityLabel("\(title), \(localization.string(.settingsBatteryColorsReset))")
                 }
             }
+            .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
 
+            if showsReferenceDetails {
             HStack(spacing: 14) {
                 referencePreview(light, dark: false)
                 referencePreview(dark, dark: true)
@@ -110,6 +214,7 @@ private struct BatteryStatusColorRow: View {
             .padding(.leading, SettingsMetrics.dividerInset)
             .padding(.trailing, SettingsMetrics.rowPaddingH)
             .padding(.bottom, SettingsMetrics.rowPaddingV)
+            }
         }
     }
 
@@ -241,6 +346,7 @@ private struct BatteryStatusColorRow: View {
         case .amber: return .settingsBatteryColorsAmber
         case .rose: return .settingsBatteryColorsRose
         case .slate: return .settingsBatteryColorsSlate
+        case .white: return .settingsPanelLevelSliderColorWhite
         }
     }
 }

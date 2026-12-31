@@ -55,6 +55,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         self.environment = environment
         environment.start()
         updaterManager.start(activationPolicy: environment.activationPolicy)
+        if !backgroundUITesting.isEnabled {
+            // Warm the summary panel's first SwiftUI layout while the user is
+            // not looking, so the first click is not the one paying for it.
+            environment.statusBarController.scheduleFirstOpenPrewarm()
+        }
     }
 
     /// Keeps "another copy is running" and "the lock is unusable" apart in the
@@ -112,10 +117,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let environment else { return false }
 
         let event = AppleEventSenderResolver.currentActivation()
-        let placement = environment.settings.appIconPlacement
+        let visibility = environment.settings.appIconVisibility
         let action = DockActivationAction.resolve(
             event: event,
-            showsPersistentDockIcon: placement.showsDockIcon,
+            showsPersistentDockIcon: visibility.showsDockIcon,
             backgroundUITesting: environment.backgroundUITesting,
             hasVisibleOnboarding: environment.onboardingWindowController.window?.isVisible == true
         )
@@ -126,7 +131,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             class=\(event.eventClass ?? 0) id=\(event.eventID ?? 0) \
             sender=\(event.senderBundleIdentifier ?? "Unknown", privacy: .public) \
             senderPID=\(event.senderPID ?? 0) \
-            placement=\(placement.rawValue, privacy: .public) \
+            placement=\(visibility.legacyPlacement.rawValue, privacy: .public) \
             policy=\(sender.activationPolicy().rawValue) hasVisibleWindows=\(flag) \
             settingsExists=\(settingsWindow != nil) settingsVisible=\(settingsWindow?.isVisible ?? false) \
             settingsKey=\(settingsWindow?.isKeyWindow ?? false) action=\(action.rawValue, privacy: .public)
@@ -159,5 +164,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleDockMenuSettings() {
         environment?.settingsWindowController.show()
+    }
+
+    /// AppKit warns when a state-restorable app does not opt in. The app keeps
+    /// no custom secure state to decode, so the standard behavior is safe.
+    public func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+        true
     }
 }

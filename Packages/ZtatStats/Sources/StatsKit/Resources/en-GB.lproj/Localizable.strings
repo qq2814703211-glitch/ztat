@@ -90,6 +90,7 @@
 "Uninstall" = "Uninstall";
 "Uninstalling…" = "Uninstalling…";
 "Could not confirm automatic fan control" = "Could not confirm automatic fan control";
+"Reopen Stats to retry the fan helper update." = "Reopen Stats to retry the fan helper update.";
 "Fans may still be in manual mode. Remove the fan helper anyway?" = "Fans may still be in manual mode. Remove the fan helper anyway?";
 "Could not uninstall fan helper" = "Could not uninstall fan helper";
 "1 sec" = "1 sec";
@@ -102,6 +103,9 @@
 "60 sec" = "60 sec";
 "Eject" = "Eject";
 "Enable" = "Enable";
+"History" = "History";
+"Search" = "Search";
+"No results" = "No results";
 
 // Setup
 "Stats Setup" = "Stats Setup";
@@ -182,6 +186,7 @@
 "Choose file" = "Choose file";
 "Stress tests" = "Stress tests";
 "Keep the menubar items position" = "Keep the menubar items position";
+"Keep notifications after recovery" = "Keep notifications after recovery";
 
 // Dashboard
 "Serial number" = "Serial number";
@@ -248,10 +253,16 @@
 "Custom..." = "Custom...";
 "Icon widget" = "Icon widget";
 "Animate icon" = "Animate icon";
+"Date widget" = "Date";
+"Weekday" = "Weekday";
+"Hidden" = "Hidden";
+"Above" = "Above";
+"Below" = "Below";
 
 // Module Kit
 "Open module settings" = "Open module settings";
 "Update interval" = "Update interval";
+"Live" = "Live";
 "Usage history" = "Usage history";
 "Details" = "Details";
 "Top processes" = "Top processes";
@@ -281,8 +292,6 @@
 
 // CPU
 "CPU usage" = "CPU usage";
-"CPU temperature" = "CPU temperature";
-"CPU frequency" = "CPU frequency";
 "System" = "System";
 "User" = "User";
 "Idle" = "Idle";
@@ -324,21 +333,14 @@
 "GPU utilization" = "GPU utilisation";
 "Model" = "Model";
 "Status" = "Status";
-"Utilization" = "Utilisation";
-"Renderer utilization" = "Render utilisation";
-"Tiler utilization" = "Tiler utilisation";
 "GPU usage threshold" = "GPU usage threshold";
 "GPU usage is" = "GPU usage is %0";
 "ANE utilization" = "ANE utilisation";
-"ANE utilization history" = "ANE utilisation history";
-"FPS history" = "FPS history";
-"GPU utilization history" = "GPU utilisation history";
 "Memory usage history" = "Memory usage history";
 
 // RAM
 "Memory usage" = "Memory usage";
 "Memory pressure" = "Memory pressure";
-"Total" = "Total";
 "Used" = "Used";
 "App" = "App";
 "Wired" = "Wired";
@@ -432,6 +434,8 @@
 "Public IP" = "Public IP";
 "Local IP" = "Local IP";
 "Interface" = "Interface";
+"Up" = "Up";
+"Down" = "Down";
 "Physical address" = "Physical address";
 "Refresh" = "Refresh";
 "Network interface" = "Network interface";
@@ -443,11 +447,14 @@
 "Reset data usage" = "Reset data usage";
 "VPN mode" = "VPN mode";
 "Standard" = "Standard";
+"Wi-Fi standard" = "Wi-Fi standard";
 "Security" = "Security";
 "Channel" = "Channel";
 "Autodetection" = "Autodetection";
 "Widget activation threshold" = "Widget activation threshold";
 "Internet connection" = "Internet connection";
+"Online" = "Online";
+"Offline" = "Offline";
 "Connectivity host" = "Connectivity host";
 "Leave empty to disable the check" = "Leave empty to disable the check";
 "Connectivity history" = "Connectivity history";
@@ -457,6 +464,7 @@
 "Every 24 hours" = "Every 24 hours";
 "Last reset" = "Last reset %0 ago";
 "Latency" = "Latency";
+"Jitter" = "Jitter";
 "Address" = "Address";
 "WiFi network" = "WiFi network";
 "Local IP changed" = "Local IP has changed";
@@ -470,6 +478,7 @@
 "Noise" = "Noise";
 "Signal" = "Signal";
 "Speed" = "Speed";
+"Link speed" = "Link speed";
 "Network interface changed" = "Network interface changed";
 "WiFi network changed" = "WiFi network changed";
 "This will be visible in the text widget" = "This will be visible in the text widget";
@@ -516,6 +525,7 @@
 "Bluetooth threshold" = "Bluetooth threshold";
 
 // Clock
+"Clocks" = "Clocks";
 "Time zone" = "Time zone";
 "Local" = "Local";
 "Calendar" = "Calendar";
@@ -525,6 +535,7 @@
 "Delete selected clock" = "Delete selected clock";
 "Help with datetime format" = "Help with datetime format";
 "Sync with NTP server" = "Sync with NTP server";
+"Clock to show" = "Clock to show";
 "Previous month" = "Previous month";
 "Next month" = "Next month";
 

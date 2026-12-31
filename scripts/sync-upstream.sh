@@ -15,13 +15,13 @@ Commands:
   status                 Show locked vs remote HEAD and commits behind for all upstreams
   fetch [name]           Clone (if missing) or fetch latest upstream commits into upstreams/
   diff <name>            Show commit log and stat diff from locked commit to upstream HEAD
-  plan <name>            Categorize changed files since locked commit (apply / excluded / patched)
+  plan <name>            Flag possible local patches by filename; review exclusions separately
   patches [name]         List all '// ZTAT-PATCH:' markers across Packages/
   lock <name> [sha]      Update upstreams.lock.json commit & describe for <name> (defaults to HEAD)
 
 Valid upstream names:
-  vorssaint-utils | status-trio | stats | budhold | atoll | pearcleaner
 EOF
+    python3 -c 'import json, sys; print("  " + " | ".join(json.load(open(sys.argv[1]))["upstreams"]))' "$LOCKFILE"
 }
 
 py() {
@@ -117,10 +117,10 @@ dest = os.path.join(cache_dir, name)
 if not os.path.exists(os.path.join(dest, ".git")):
     sys.exit(f"Cache missing for {name}. Run: ./scripts/sync-upstream.sh fetch {name}")
 if u["integrationMode"] == "clean-room-feature-reference":
-    print(f"⚠ {name} is clean-room reference only (no OSS license). Do NOT copy code; inspect commit summaries and re-implement in {u['targetPath']}.")
+    print(f"⚠ {name} is clean-room reference only (restricted license). Do NOT copy code; inspect commit summaries and re-implement in {u['targetPath']}.")
     sys.exit(0)
 rev_range = f"{u['commit']}..origin/{u['branch']}"
-r = subprocess.run(["git", "-C", dest, "diff", "--name-status", rev_range], capture_output=True, text=True)
+r = subprocess.run(["git", "-C", dest, "diff", "--name-status", rev_range], capture_output=True, text=True, check=True)
 lines = [l for l in r.stdout.splitlines() if l.strip()]
 if not lines:
     print(f"✓ {name} is already up to date with origin/{u['branch']}.")

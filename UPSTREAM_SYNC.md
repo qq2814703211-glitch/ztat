@@ -1,6 +1,6 @@
 # `ztat` 上游同步与二次开发规范 (Upstream Sync & Maintenance Handbook)
 
-本文档定义 `ztat` 仓库如何**长期追踪、比对、同步五个上游项目更新**，以及如何**低冲突地新增需求或替换功能**。
+本文档定义 `ztat` 仓库如何**长期追踪、比对、同步七个上游项目更新**，以及如何**低冲突地新增需求或替换功能**。
 
 ---
 
@@ -31,13 +31,13 @@ Packages/ZtatVorssaint/       ← 上游 vorssaint-utils 去重后模块（注�
 5. **命名空间铁律（Zero Collision Contract）**：
    - `ZtatStats` 的 `UserDefaults` 强制隔离在 `dev.ztat.app.stats`，`ZtatIsland` 的 `UserDefaults` 与 `KeyboardShortcuts` 强制隔离在 `dev.ztat.app.island`，所有 `NSStatusItem.autosaveName` 加 `ztat.stats.` 前缀，所有 `Notification.Name` 加对应模块前缀。
    - `ZtatStatusTrio`、`ZtatIsland`、`ZtatVorssaint`、`ZtatPowerGuard` 各自独立为 SwiftPM target，所有 `internal` 符号天然隔离，对外仅暴露 `*Host` 门面。
-6. **严禁引入闭源/无证/GPL 不兼容代码**：`budhold`（无开源 LICENSE）与 `pearcleaner`（Apache 2.0 + Commons Clause，与 GPL-3.0-or-later 不兼容）仅作功能与体验参考（`integrationMode: "clean-room-feature-reference"`），同步其新点子时须采用洁净室重写，禁止直接拷贝源码文件。
+6. **严禁引入闭源/无证/GPL 不兼容代码**：`budhold`（无开源 LICENSE）、`macos-sysdata`（专有、仅开放阅读）与 `pearcleaner`（Apache 2.0 + Commons Clause，与 GPL-3.0-or-later 不兼容）仅作功能与体验参考（`integrationMode: "clean-room-feature-reference"`），同步其新点子时须采用洁净室重写，禁止拷贝源码、资产、探针表或本地化字符串。
 
 ---
 
 ## 2. 上游锁文件：`upstreams.lock.json`
 
-`upstreams.lock.json` 是 `ztat` 与五个上游同步状态的**唯一真相源**，记录：
+`upstreams.lock.json` 是 `ztat` 与七个上游同步状态的**唯一真相源**，记录：
 - `url` / `branch` / `commit`（已同步的精确 SHA）/ `describe`（标签偏移）
 - `license` 与 `integrationMode`
 - `targetPath`（在 `ztat` 中的落盘位置）
@@ -47,6 +47,8 @@ Packages/ZtatVorssaint/       ← 上游 vorssaint-utils 去重后模块（注�
 本地上游克隆缓存存放在 `.gitignore` 忽略的 `upstreams/<name>/` 中，绝不提交进 `ztat` 主仓库，保持主仓库历史清爽。
 
 ---
+
+本轮七路快照、应用和排除记录：[1.1.6 同步对账](docs/sync/1.1.6.md)。源码按树差异合入；参考项目的 SHA 只表示已评估的公开功能范围。
 
 ## 3. 日常同步上游更新的标准流程 (SOP)
 
@@ -83,13 +85,13 @@ Packages/ZtatVorssaint/       ← 上游 vorssaint-utils 去重后模块（注�
      ```
      将非冲突文件同步到对应 `Packages/Ztat*/`，对含 `// ZTAT-PATCH:` 标记的文件做三路合并保留优化与适配钩子。
   4. 如上游新增了与 `Status Trio` / `Stats` / `ZtatPowerGuard` 重叠的新能力，按《去重决策表》决定是屏蔽该重叠项还是保留更优实现。
-- **对于 `budhold`（洁净室特性追踪）**：
-  1. 仅查看 `./scripts/sync-upstream.sh diff budhold` 的 README/commit 摘要了解新功能点或 macOS 新版本兼容性策略。
-  2. 如需吸收新功能，在 `Packages/ZtatPowerGuard` 中独立设计并实现，同时补充单元测试。
+- **对于 `budhold`、`pearcleaner`、`macos-sysdata`（洁净室特性追踪）**：
+  1. 仅查看公开 README、版本说明及 `./scripts/sync-upstream.sh diff <name>` 的提交摘要了解新功能点或 macOS 新版本兼容性策略。
+  2. 如需吸收新功能，在 `Packages/ZtatPowerGuard` 或 `Packages/ZtatCleaner` 中独立设计并实现，同时补充单元测试。
 
 ### 步骤 4：构建、测试与锁定新 SHA
 ```bash
-# 全量编译 + 单元测试 + dyld weak-import 检查 + .app 打包验证
+# 全量编译、测试、打包及冒烟；第 6 步会暂停在用实例，须在协调好的验收窗口执行
 ./scripts/verify.sh
 
 # 验证全绿后更新 upstreams.lock.json 到最新 SHA

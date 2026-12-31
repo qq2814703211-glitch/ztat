@@ -40,6 +40,10 @@ public final class SystemDataController: ObservableObject {
     @Published public var selectedItemIDs: Set<String> = []
     @Published public var activeSpacePlan: SpacePlanProposal? = nil
 
+    // ZTAT-PATCH: Never publish a pre-mutation scan over a reclaimed or compressed row.
+    @Published public private(set) var pendingReclaims: Set<String> = []
+    public var isMutating: Bool { isReclaiming || isCompressingID != nil }
+    private var scanRevision = 0
     private var scanTask: Task<Void, Never>?
     private var didLoadInitialOverview = false
 
@@ -49,6 +53,7 @@ public final class SystemDataController: ObservableObject {
     public func refreshOverviewIfNeeded() {
         guard !didLoadInitialOverview else { return }
         didLoadInitialOverview = true
+        let revision = scanRevision
         Task { [weak self] in
             let meta = await Task.detached(priority: .utility) {
                 (
@@ -57,7 +62,7 @@ public final class SystemDataController: ObservableObject {
                     SystemDataHistoryStore.shared.currentSnapshot().scans
                 )
             }.value
-            guard let self else { return }
+            guard let self, self.scanRevision == revision else { return }
             self.volumeOverview = meta.0
             self.hasFullDiskAccess = meta.1
             self.scanHistory = meta.2
@@ -100,6 +105,8 @@ public final class SystemDataController: ObservableObject {
     }
 
     public func startScan(host: ZtatCleanerHost? = nil) {
+        guard !isMutating else { return }
+        scanRevision &+= 1
         scanTask?.cancel()
         isScanning = true
         activeSpacePlan = nil
@@ -119,10 +126,7 @@ public final class SystemDataController: ObservableObject {
             let initialMeta = await Task.detached(priority: .utility) {
                 (SystemDataDiskWalker.volumeOverview(), SystemDataDiskWalker.hasFullDiskAccess())
             }.value
-            if Task.isCancelled {
-                self.isScanning = false
-                return
-            }
+            guard !Task.isCancelled else { return }
             self.volumeOverview = initialMeta.0
             self.hasFullDiskAccess = initialMeta.1
             self.didLoadInitialOverview = true
@@ -146,17 +150,11 @@ public final class SystemDataController: ObservableObject {
                 }
             }
 
-            if Task.isCancelled {
-                self.isScanning = false
-                return
-            }
+            guard !Task.isCancelled else { return }
 
             self.currentProbeLabel = ZtatL10n.tr("其他大型数据目录", "Other Large Folders")
             let catchAll = await SystemDataProbes.scanClaimAwareLargeFolders(ctx, claimedPaths: claimedPaths)
-            if Task.isCancelled {
-                self.isScanning = false
-                return
-            }
+            guard !Task.isCancelled else { return }
             collectedItems.append(contentsOf: catchAll.items)
             self.completedProbes = self.totalProbes
 
@@ -169,10 +167,7 @@ public final class SystemDataController: ObservableObject {
                 let groups = Self.buildProjectGroups(from: visibleItems)
                 return (ov, groups)
             }.value
-            if Task.isCancelled {
-                self.isScanning = false
-                return
-            }
+            guard !Task.isCancelled else { return }
 
             self.volumeOverview = postMeta.0
             self.applyScannedItems(visibleItems, prebuiltProjects: postMeta.1)
@@ -207,6 +202,7 @@ public final class SystemDataController: ObservableObject {
     }
 
     private func applyScannedItems(_ newItems: [SystemDataItem], prebuiltProjects: [ProjectFootprintGroup]? = nil) {
+        selectedItemIDs.formIntersection(newItems.filter { $0.action.isActionable }.map(\.id))
         items = newItems
         categorySummaries = SystemDataCategory.allCases.compactMap { cat in
             let subset = newItems.filter { $0.category == cat }.sorted { $0.bytes > $1.bytes }
@@ -356,7 +352,7 @@ public final class SystemDataController: ObservableObject {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            return true
+            return false
         }
         let reason = ZtatL10n.tr("验证身份以清理选中的系统数据项", "Authenticate to reclaim selected System Data items")
         return await withCheckedContinuation { continuation in
@@ -369,12 +365,12 @@ public final class SystemDataController: ObservableObject {
     // MARK: - Reclaim Execution
 
     public func reclaimSelected(host: ZtatCleanerHost) async {
-        guard !isReclaiming else { return }
+        guard !isScanning, !isMutating else { return }
         let targets = selectedItems
         guard !targets.isEmpty else { return }
 
         isReclaiming = true
-        defer { isReclaiming = false }
+        defer { pendingReclaims.removeAll(); isReclaiming = false }
 
         if !(await authenticateIfNeeded()) {
             host.showBanner(ZtatL10n.tr("身份验证已取消，未执行清理。", "Authentication cancelled; nothing was removed."), isError: true)
@@ -386,7 +382,16 @@ public final class SystemDataController: ObservableObject {
         var failures: [(title: String, reason: String)] = []
         var deletionRecords: [SystemDataDeletionRecord] = []
 
+        pendingReclaims = Set(targets.map(\.id))
         for item in targets {
+            defer {
+                pendingReclaims.remove(item.id)
+                if succeededIDs.contains(item.id) { selectedItemIDs.remove(item.id) }
+            }
+            if let owner = SystemDataProbes.cacheOwner(for: item), await SystemDataProbes.cacheBusy(owner) {
+                failures.append((item.title, ZtatL10n.tr("请退出 \(owner) 后重试。", "Quit \(owner) and retry.")))
+                continue
+            }
             switch item.action {
             case .manual:
                 continue
@@ -432,7 +437,7 @@ public final class SystemDataController: ObservableObject {
                 )
                 totalFreed += outcome.freedBytes
                 if outcome.succeededCount > 0 {
-                    succeededIDs.insert(item.id)
+                    if outcome.failedItems.isEmpty { succeededIDs.insert(item.id) }
                     deletionRecords.append(SystemDataDeletionRecord(
                         itemID: item.id, title: item.title, path: directory.standardizedFileURL.path, bytesFreed: outcome.freedBytes
                     ))
@@ -440,6 +445,23 @@ public final class SystemDataController: ObservableObject {
                 if let firstErr = outcome.failedItems.first {
                     failures.append((item.title, firstErr.reason))
                 }
+
+            case .dockerPrune(let binary, let endpoint, let engine, let resource):
+                guard ["image", "builder"].contains(resource),
+                      await SystemDataProbes.dockerEndpoint(binary) == endpoint,
+                      await SystemDataProbes.dockerID(binary, endpoint: endpoint) == engine else {
+                    failures.append((item.title, ZtatL10n.tr("无法确认原 Docker 引擎，请重新扫描。", "Cannot verify Docker engine. Rescan first.")))
+                    continue
+                }
+                let args = ["--host", endpoint, resource, "prune", "-af"]
+                guard let out = try? await CleanerProcessRunner.runAsync(binary, args, timeout: 60), out.succeeded else {
+                    failures.append((item.title, ZtatL10n.tr("Docker 清理失败。", "Docker cleanup failed.")))
+                    continue
+                }
+                host.appendLog(section: "SystemData", message: out.combinedTrimmed)
+                totalFreed += item.bytes
+                succeededIDs.insert(item.id)
+                deletionRecords.append(SystemDataDeletionRecord(itemID: item.id, title: item.title, path: nil, bytesFreed: item.bytes))
 
             case .toolCommand(let executable, let arguments, let display):
                 host.appendLog(section: "SystemData", message: "Running: \(display)")
@@ -513,10 +535,14 @@ public final class SystemDataController: ObservableObject {
     }
 
     public func compressItem(_ item: SystemDataItem, host: ZtatCleanerHost) async {
-        guard let url = item.path, item.isCompressible else { return }
+        guard !isMutating, !isScanning, let url = item.path, item.isCompressible, items.contains(item) else { return }
         isCompressingID = item.id
         defer { isCompressingID = nil }
 
+        if let owner = SystemDataProbes.cacheOwner(for: item), await SystemDataProbes.cacheBusy(owner) {
+            host.showBanner(ZtatL10n.tr("请退出 \(owner) 后重试。", "Quit \(owner) and retry."), isError: true)
+            return
+        }
         let result = await SystemDataCompressionEngine.compressDirectory(at: url)
         host.appendLog(section: "SystemData", message: "\(item.title): \(result.message)", isError: !result.succeeded)
         host.showBanner(result.message, isError: !result.succeeded)
@@ -541,6 +567,8 @@ public final class SystemDataController: ObservableObject {
                     detailNote: existing.detailNote
                 )
             }
+            activeSpacePlan = nil
+            selectedItemIDs.remove(item.id)
             applyScannedItems(updated)
         }
     }

@@ -104,6 +104,13 @@ final class IconPresentationViewModel: ObservableObject {
     /// different watch or metric sample.
     @Published private(set) var demand: IconPresentationDemand
 
+    /// Emits when a user interaction (settings change, input-source switch,
+    /// Power Mode control) repaints the icon. The host uses it to keep those
+    /// redraws immediate while gating background data to the UI refresh
+    /// interval.
+    var immediateUpdates: AnyPublisher<Void, Never> { immediateSubject.eraseToAnyPublisher() }
+    private let immediateSubject = PassthroughSubject<Void, Never>()
+
     private let snapshots: AnyPublisher<StatusSnapshot, Never>
     private let preferences: AnyPublisher<IconPresentationSettings, Never>
     private let inputSources: AnyPublisher<InputSourceDescriptor?, Never>
@@ -264,6 +271,7 @@ final class IconPresentationViewModel: ObservableObject {
 
         snapshotScheduler.cancel()
         publishLatestOutput()
+        immediateSubject.send()
     }
 
     /// Input-source changes land immediately, like settings and unlike the
@@ -287,6 +295,7 @@ final class IconPresentationViewModel: ObservableObject {
 
         snapshotScheduler.cancel()
         publishLatestOutput()
+        immediateSubject.send()
     }
 
     /// A power sample is not part of the startup handshake: the icon already
@@ -306,6 +315,7 @@ final class IconPresentationViewModel: ObservableObject {
         guard synchronizedStart else { return }
         snapshotScheduler.cancel()
         publishLatestOutput()
+        immediateSubject.send()
     }
 
     /// A hardware-metric tick re-resolves the icon whenever the current scene
@@ -317,10 +327,12 @@ final class IconPresentationViewModel: ObservableObject {
     private func receive(hardwareMetrics: HardwareMetricsSnapshot) {
         guard synchronizedStart else { return }
         // Re-resolve when the hardware ring is selected (primary or fallback) or a
-        // hardware metric drives the bottom indicator. Panel/card ticks never
-        // re-parse an icon that draws the Mac battery / AirPods / other source.
+        // hardware metric drives the bottom indicator or the centre. Panel/card
+        // ticks never re-parse an icon that draws the Mac battery / AirPods /
+        // other source.
         let usesHardwareRing: Bool
         let usesHardwareFooter: Bool
+        let usesHardwareCenter: Bool
         if let bindings = latestSettings.slotBindings {
             let ring = bindings.selection(for: .outerRing)
             usesHardwareRing = ring.primary?.pluginID == "builtin.hardware-monitor"
@@ -328,13 +340,18 @@ final class IconPresentationViewModel: ObservableObject {
             let footer = bindings.selection(for: .footer)
             usesHardwareFooter = footer.primary?.pluginID == "builtin.hardware-monitor"
                 || footer.fallback?.pluginID == "builtin.hardware-monitor"
+            let center = bindings.selection(for: .center)
+            usesHardwareCenter = center.primary?.pluginID == "builtin.hardware-monitor"
+                || center.fallback?.pluginID == "builtin.hardware-monitor"
         } else {
-            let composition = latestSettings.iconConfiguration.composition.outerRing
-            usesHardwareRing = composition.primary == .hardwareMonitor
-                || composition.fallback == .hardwareMonitor
+            let composition = latestSettings.iconConfiguration.composition
+            usesHardwareRing = composition.outerRing.primary == .hardwareMonitor
+                || composition.outerRing.fallback == .hardwareMonitor
             usesHardwareFooter = latestSettings.runtimeOptions?.bottomIndicatorSource == .metric
+            usesHardwareCenter = composition.center.primary == .hardwareMetric
+                || composition.center.fallback == .hardwareMetric
         }
-        guard usesHardwareRing || usesHardwareFooter else { return }
+        guard usesHardwareRing || usesHardwareFooter || usesHardwareCenter else { return }
         snapshotScheduler.cancel()
         publishLatestOutput()
     }
@@ -459,6 +476,8 @@ final class IconPresentationViewModel: ObservableObject {
             // even after the settings page switched to arc.
             bottomIndicatorMetric: settingsRuntimeOptions?.bottomIndicatorMetric
                 ?? inputs.bottomIndicatorMetric,
+            centerMetric: settingsRuntimeOptions?.connectionCenterMetric
+                ?? inputs.centerMetric,
             bottomIndicatorStyle: settingsRuntimeOptions?.bottomIndicatorStyle
                 ?? inputs.bottomIndicatorStyle
         )

@@ -3,13 +3,13 @@
   "project": "ztat",
   "bundleIdentifier": "dev.ztat.app",
   "license": "GPL-3.0-or-later",
-  "lastUpdated": "2026-11-27",
+  "lastUpdated": "2026-12-31",
   "upstreams": {
     "vorssaint-utils": {
       "url": "https://github.com/vorssaint/vorssaint-utils.git",
       "branch": "main",
-      "commit": "0f0fdd91eb80e509f737f2c4c1f8630b707f6537",
-      "describe": "v3.4.5-1-g0f0fdd9",
+      "commit": "21781eed37f3344795974cf7c8a3cfc9eccc7e5a",
+      "describe": "v3.4.7-1-g21781eed",
       "license": "GPL-3.0-or-later",
       "integrationMode": "modular-vendored-source",
       "targetPath": "Packages/ZtatVorssaint",
@@ -37,7 +37,8 @@
         "notchAgents",
         "notchWatch",
         "notchMascot",
-        "standaloneMenuBarItem"
+        "standaloneMenuBarItem",
+        "finderNewFile"
       ],
       "ztatPatches": [
         "Rebrand identity/defaults/trademarks per upstream TRADEMARKS.md (no Vorssaint name/logo/update feed)",
@@ -47,14 +48,15 @@
         "Default screenshot post-capture preview/editor popup OFF with silent auto-copy fallback when defaultAction is .none",
         "Fix applicationWillTerminate singleton instantiation storm via loaded-service tracking",
         "Consolidate duplicate 0.8s pasteboard polling timers via ZtatCore.SharedPasteboardMonitor",
-        "Debounce global UserDefaults.didChangeNotification scans in Permissions"
+        "Debounce global UserDefaults.didChangeNotification scans in Permissions",
+        "Port scoped permissions, recorder finish barrier and asynchronous Dock/Shelf/clipboard updates via ZtatVorssaintHost; keep quiet screenshot copy and host-only termination (docs/sync/1.1.6.md)"
       ]
     },
     "status-trio": {
       "url": "https://github.com/lingyired/status-trio.git",
       "branch": "main",
-      "commit": "a7d937fd768ca688ee5beee151af0313a5dcfeb8",
-      "describe": "v1.10.5-41-ga7d937fd",
+      "commit": "615dd282d7b965bf7fec639f7233d27d68a10c7a",
+      "describe": "v1.13.2-8-g615dd282",
       "license": "Apache-2.0",
       "integrationMode": "modular-vendored-source",
       "targetPath": "Packages/ZtatStatusTrio",
@@ -62,7 +64,8 @@
         "Sparkle auto-updater",
         "Telemetry production endpoint (telemetry.lingai.net)",
         "Standalone StatusTrioPowerHelper daemon (sleep control delegated to ZtatPowerGuard)",
-        "Optional MobileBatteryHelper LGPL dylib stack"
+        "Optional MobileBatteryHelper LGPL dylib stack",
+        "Standalone multiple menu-bar items/groups runtime, Dock identity, legacy charge-limit daemon and upstream sleep/display coordinator"
       ],
       "ztatPatches": [
         "Split StatusBarController to accept ZtatHubPanelContentProviding factory for unified ztat Liquid Glass hub panel",
@@ -72,14 +75,15 @@
         "Add scratch CGContext pool and outer-inward ink scan in StatusIconRenderer",
         "Pre-filter global .mouseMoved hover events by menu bar bounding strip (>95% idle CPU reduction)",
         "Move DockVisibilityMonitor CGWindowListCopyWindowInfo off MainActor and skip when Dock autohide is off",
-        "Fix redundant Localization() instance allocation in AirPodsSystemControls"
+        "Fix redundant Localization() instance allocation in AirPodsSystemControls",
+        "Keep a single status item and main-icon editor, panel width/hover/context pool; expose collection, colors and optional actions in host. Do not start upstream sleep/lid control or legacy SMC client (docs/sync/1.1.6.md)"
       ]
     },
     "stats": {
       "url": "https://github.com/exelban/stats.git",
       "branch": "master",
-      "commit": "064445c8eaf3f822b205554d64c4ee0877ec6665",
-      "describe": "v3.1.1-4-g064445c",
+      "commit": "54a5e2c10af6f51d7cb06f5dd33af5f740d8d03e",
+      "describe": "v3.1.6-3-g54a5e2c1",
       "license": "MIT",
       "integrationMode": "pure-spm-port",
       "targetPath": "Packages/ZtatStats",
@@ -101,7 +105,8 @@
         "Defer SystemKit system_profiler/diskutil hardware discovery off startup critical path",
         "Quantize Mini widget setValue redraws to formatted visual output and avoid double allocations",
         "Zero-idle startup: no AppIcon fallback item, no auto-opening SettingsWindow when 0 metrics active",
-        "Fix notched display menu bar vertical alignment & clipping by using NSStatusBar.system.thickness (22pt) instead of mainMenu.menuBarHeight"
+        "Fix notched display menu bar vertical alignment & clipping by using NSStatusBar.system.thickness (22pt) instead of mainMenu.menuBarHeight",
+        "Register Carbon shortcuts through host lifecycle; preserve gate and local history, use Date/preview widgets, bounded process readers and notification policy in unified settings (docs/sync/1.1.6.md)"
       ]
     },
     "budhold": {
@@ -127,8 +132,8 @@
     "atoll": {
       "url": "https://github.com/Ebullioscopic/Atoll.git",
       "branch": "dev",
-      "commit": "7fd44e7a81dfb45db58a71669ba68d91bb1a565f",
-      "describe": "v2.3.3-dev-7fd44e7",
+      "commit": "a647a98c9223d798322e8d6db3fbd48e0242d7a2",
+      "describe": "v3.0.1-104-ga647a98c",
       "license": "GPL-3.0",
       "integrationMode": "pure-spm-port",
       "targetPath": "Packages/ZtatIsland",
@@ -148,7 +153,8 @@
         "Embed all Dynamic Island settings sections natively inside ztat's unified NavigationSplitView Settings window via ZtatIslandHost",
         "Bridge CaffeinateManager directly to ZtatCore.ZtatPowerGuardRegistry (zero duplicate IOPMAssertions)",
         "Eliminate BluetoothAudioManager wildcard DistributedNotificationCenter(name: nil) and gate polling/log-stream on active HUD prefs",
-        "Fix DownloadManager dropped Combine cancellable, lazy-init Calendar/Weather/Stats/SystemTimerBridge/DND monitors, guard macOS 14.2 CoreAudio Process Tap APIs, fix AudioTap 30Hz timer capture, and guarantee clean child-process & OSDUIHelper teardown on stop()"
+        "Fix DownloadManager dropped Combine cancellable, lazy-init Calendar/Weather/Stats/SystemTimerBridge/DND monitors, guard macOS 14.2 CoreAudio Process Tap APIs, fix AudioTap 30Hz timer capture, and guarantee clean child-process & OSDUIHelper teardown on stop()",
+        "Port display identity, tab sizing, seek/lyrics, Shelf conversion, timer, settings transfer, provider and log lifecycle updates; scope defaults and Keychain to the island and update AtollExtensionKit for tab layout (docs/sync/1.1.6.md)"
       ]
     },
     "pearcleaner": {
@@ -170,17 +176,19 @@
     "macos-sysdata": {
       "url": "https://github.com/Jarvis322/macos-sysdata.git",
       "branch": "main",
-      "commit": "63fb10a2c3357988f5864e0418db8b7d60d6398b",
-      "describe": "v1.13.3",
+      "commit": "8c64030fa514f7cdf8c2f4833d369c3e00df3d46",
+      "describe": "v1.18.3",
       "license": "Proprietary Source-Available (All Rights Reserved — CLEAN-ROOM REIMPLEMENTATION ONLY)",
       "integrationMode": "clean-room-feature-reference",
       "targetPath": "Packages/ZtatCleaner",
       "excludedComponents": [
         "ZERO source files, probe tables, localization strings, or assets copied from Jarvis322/macos-sysdata due to proprietary license",
-        "Excluded standalone menu bar icon, separate window, Sparkle/GitHub updater, background polling timers, and standalone widgets"
+        "Excluded standalone menu bar icon, separate window, Sparkle/GitHub updater, background polling timers, and standalone widgets",
+        "Privileged root deletion helper, persistent event cache and application-wide quit-on-close policy"
       ],
       "ztatPatches": [
-        "Clean-room GPL-3.0-or-later System Data Unpacked module natively embedded in ZtatCleaner (.systemData) with 16 categories, claim-aware large-folder discovery, bounded-concurrency hard-link-deduplicated disk walker with stall watchdog, APFS local snapshots (tmutil), Simulators/Xcode, Package Managers, Ollama unique-layer & Hugging Face AI models, Docker df, VMs, iOS backups, repo-grouped Project Footprints, target-driven Space Plan, APFS transparent compression (ditto --hfsCompression), Touch ID confirmation, local scan trend & returned-cache history, and strict zero-idle lifecycle"
+        "Clean-room GPL-3.0-or-later System Data Unpacked module natively embedded in ZtatCleaner (.systemData) with 16 categories, claim-aware large-folder discovery, bounded-concurrency hard-link-deduplicated disk walker with stall watchdog, APFS local snapshots (tmutil), Simulators/Xcode, Package Managers, Ollama unique-layer & Hugging Face AI models, Docker df, VMs, iOS backups, repo-grouped Project Footprints, target-driven Space Plan, APFS transparent compression (ditto --hfsCompression), Touch ID confirmation, local scan trend & returned-cache history, and strict zero-idle lifecycle",
+        "Independent System Data adaptations: descriptor-relative disk measurements, guarded reclaim and local Docker identity, review tiers, compression filter and compact overview; no upstream implementation or assets (docs/sync/1.1.6.md)"
       ]
     }
   }

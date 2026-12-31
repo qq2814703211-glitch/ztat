@@ -28,6 +28,8 @@ final class FeatureRuntime: ObservableObject {
     private var startedCleanupKeys: Set<String> = []
     private var customCleanups: [String: () -> Void] = [:]
 
+    private var relaunchRequested = false
+
     private init() {}
 
     /// ZTAT-PATCH: Record an on-demand service so stopStartedServices() tears down only active services.
@@ -58,6 +60,20 @@ final class FeatureRuntime: ObservableObject {
     /// first: a reopen that arrives while the app is still here does nothing,
     /// and the restart ends as a plain quit.
     func relaunchApp() {
+        relaunchRequested = true
+        NSApp.terminate(nil)
+    }
+
+    func cancelRelaunch() {
+        relaunchRequested = false
+    }
+
+    /// Called by the termination delegate after pending Finder I/O and input
+    /// source restoration. Start the bounded helper only when ready to quit,
+    /// rather than spending its timeout waiting for a slow file operation.
+    func prepareRelaunchIfRequested() -> Bool {
+        guard relaunchRequested else { return true }
+        relaunchRequested = false
         let path = Bundle.main.bundlePath
         // Its own session: the reopen fires after we terminate, so the child
         // has to outlive the session it was started from. It gives up if we
@@ -76,8 +92,8 @@ final class FeatureRuntime: ObservableObject {
         // would close the app instead of restarting it.
         guard (try? DetachedProcess.spawn(
             "/bin/sh", ["-c", script, "ztat-relaunch", pid, path])) != nil
-        else { return }
-        NSApp.terminate(nil)
+        else { return false }
+        return true
     }
 
     func isAvailable(_ feature: AppFeature) -> Bool { feature.isAvailable }
@@ -148,7 +164,8 @@ final class FeatureRuntime: ObservableObject {
     /// Replaces the installed set after the first-run picker. It uses the same
     /// availability layer as the hub, so unselected features disappear without
     /// losing any of their settings.
-    func replaceAvailable(with selected: Set<AppFeature>, enabling keys: [String] = []) {
+    func replaceAvailable(with selected: Set<AppFeature>, enabling keys: [String] = [],
+                          preservingEnableSettingsFor bulkAddedFeatures: Set<AppFeature> = []) {
         for key in keys {
             UserDefaults.standard.set(true, forKey: key)
         }
@@ -156,7 +173,7 @@ final class FeatureRuntime: ObservableObject {
         for feature in AppFeature.ztatSupportedCases
         where mayFlip(feature, to: selected.contains(feature)) {
             let joins = selected.contains(feature)
-            if joins {
+            if joins && !bulkAddedFeatures.contains(feature) {
                 feature.enableOnFirstInstall(in: .standard, savedValues: savedValues)
             }
             UserDefaults.standard.set(joins, forKey: feature.availabilityKey)
@@ -244,7 +261,7 @@ final class FeatureRuntime: ObservableObject {
         startedFeatures.removeAll()
 
         if active.contains(.commandBar) {
-            CommandBarService.shared.restoreBorrowedInputSource()
+            InputSourceBorrow.restore()
         }
         if active.contains(.notch) {
             NotchService.shared.stop(restoreCapture: false)

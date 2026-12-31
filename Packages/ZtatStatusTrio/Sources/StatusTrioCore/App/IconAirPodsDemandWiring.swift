@@ -89,6 +89,9 @@ final class IconAirPodsDemandWiring {
             settings.$_refreshesAirPodsBatteryForIcon.map { _ in () }.eraseToAnyPublisher(),
             settings.$_airPodsIconDeviceAddress.map { _ in () }.eraseToAnyPublisher(),
             settings.$showsBluetoothBatteryLevels.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarGroups.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarInstances.map { _ in () }.eraseToAnyPublisher(),
+            settings.$appIconVisibility.map { _ in () }.eraseToAnyPublisher(),
             bluetooth.devicesPublisher.map { _ in () }.eraseToAnyPublisher(),
             bluetooth.batteryLevelsPublisher.map { _ in () }.eraseToAnyPublisher(),
             bluetooth.batteryLevelsUpdatedAtPublisher.map { _ in () }.eraseToAnyPublisher(),
@@ -129,6 +132,38 @@ final class IconAirPodsDemandWiring {
         }
     }
 
+    /// Background dependencies the ring instances add on top of the main icon's.
+    ///
+    /// Derived from the same `IconContentDependencyResolver` the scenes use, so
+    /// a new content case cannot leave a background read behind just because
+    /// this wiring kept its own hand-written list of "which settings need
+    /// Bluetooth / AirPods".
+    @MainActor
+    static func ringInstanceDependencies(settings: SettingsStore) -> IconContentDependencies {
+        var merged = IconContentDependencies()
+        guard settings.appIconVisibility.showsMenuBarIcons else { return merged }
+        for instance in settings.menuBarInstances.instances {
+            guard instance.isEnabled, let fields = instance.content.ring,
+                  settings.menuBarGroups.group(containingInstance: instance.id)?.isEnabled != false
+            else { continue }
+            let appearance = IconInstanceSceneBuilder.appearance(fields: fields, store: settings)
+            let configuration = SettingsStore.iconConfiguration(
+                from: appearance,
+                inputSourceMarkerStyle: fields.inputSourceMarkerStyle,
+                inputSourceCaseDisplay: fields.inputSourceCaseDisplay
+                    ?? settings.inputSourceCaseDisplay
+            )
+            merged.formUnion(
+                IconContentDependencyResolver.dependencies(
+                    configuration: configuration,
+                    targetIsAudio: false,
+                    bottomIndicatorSource: fields.bottomIndicatorSource
+                )
+            )
+        }
+        return merged
+    }
+
     private func reconcile() {
         guard let presentation = latestPresentation else { return }
         let configuration = presentation.iconConfiguration
@@ -138,12 +173,23 @@ final class IconAirPodsDemandWiring {
         // read on when it is set. Read the ring choice from the stored setting
         // rather than the delivered snapshot so a settings write that is still
         // settling cannot be judged on half-updated bindings.
+        let ringDependencies = Self.ringInstanceDependencies(settings: settings)
+        var dependencies = IconContentDependencyResolver.dependencies(
+            configuration: configuration,
+            targetIsAudio: false
+        )
+        dependencies.formUnion(ringDependencies)
         let needsAirPods = settings.outerRingContent == .airPodsBattery
+            || dependencies.requiresAirPodsBattery
         // Keep the storage owner in step for every Bluetooth source the icon
-        // renders, so the store never tears the controller down under it.
-        onBluetoothDemandChange(IconSourceDemandPolicy.requiresBluetoothMonitor(in: configuration))
+        // renders, so the store never tears the controller down under it. Ring
+        // instances are sources of that demand too: an instance that draws the
+        // AirPods ring or a Bluetooth device needs the same background reads as
+        // the main icon, or it silently falls back.
+        onBluetoothDemandChange(dependencies.requiresBluetoothMonitor)
         bridge.reconcile(
             configuration: configuration,
+            dependencies: dependencies,
             // A selected ring is not enough on its own: the Bluetooth battery
             // display must be on, otherwise no level is read and the ring would
             // fall back silently. The settings pane tells the user this.

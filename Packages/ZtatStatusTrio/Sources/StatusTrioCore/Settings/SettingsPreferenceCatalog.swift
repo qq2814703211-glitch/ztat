@@ -6,6 +6,9 @@ import Foundation
 /// Helper opt-in, consent, telemetry, onboarding, shortcuts, development/test
 /// state, migration inputs and device identities are not portable. Language
 /// belongs to Localization and is handled by the transfer document/session.
+/// `enablesChargeToFullCancel` is deliberately device-local too: enabling it
+/// writes a system charge limit on cancel, so it keeps the confirmation the
+/// Settings switch exists for instead of arriving through an import.
 @MainActor
 enum SettingsPreferenceCatalog {
     private typealias Value = SettingsTransferValue
@@ -32,6 +35,16 @@ enum SettingsPreferenceCatalog {
         var result: [String: Value] = [:]
         var warnings: [String] = []
         for key in values.keys.sorted() {
+            if key == Self.legacyPanelRefreshKey {
+                warnings.append(contentsOf: Self.migrateLegacyPanelRefresh(values[key], into: &result, existing: values))
+                continue
+            }
+            if key == Self.legacyAppIconPlacementKey {
+                warnings.append(contentsOf: Self.migrateLegacyAppIconPlacement(
+                    values[key], into: &result, existing: values
+                ))
+                continue
+            }
             guard let preference = catalog[key] else {
                 warnings.append("Unknown preference: \(key)")
                 continue
@@ -41,6 +54,13 @@ enum SettingsPreferenceCatalog {
                 let prepared = prepareBatteryColors(roles)
                 result[key] = .object(prepared.values)
                 warnings.append(contentsOf: prepared.warnings)
+            } else if key == "menuBarGroups" {
+                if let config = decodeMenuBarGroups(value) {
+                    result[key] = encodeMenuBarGroups(config)
+                } else {
+                    result[key] = encodeMenuBarGroups(.initial)
+                    warnings.append("Invalid preference; using default: \(key)")
+                }
             } else if preference.isValid(value) {
                 result[key] = value
             } else {
@@ -66,6 +86,70 @@ enum SettingsPreferenceCatalog {
             + bluetoothPreferences + brightnessPreferences + panelPreferences
     }
 
+    /// The single pre-#392 hardware refresh interval, retired in favour of the
+    /// six per-group settings. An export made before the split still carries it;
+    /// fold it into the group settings instead of reporting it as unknown.
+    private static let legacyPanelRefreshKey = "hardwarePanelRefreshSeconds"
+    /// The retired four-way icon placement. Old exports still carry it; seed
+    /// whichever of the three visibility switches the document does not set.
+    private static let legacyAppIconPlacementKey = "appIconPlacement"
+
+    private static let refreshGroupStorageKeys: [(collector: CollectionCollector, key: String)] = [
+        (.cpuUsage, "hardwareCPUUsageRefreshSeconds"),
+        (.gpuUsage, "hardwareGPUUsageRefreshSeconds"),
+        (.memory, "hardwareMemoryRefreshSeconds"),
+        (.network, "hardwareNetworkRefreshSeconds"),
+        (.temperature, "hardwareTemperatureRefreshSeconds"),
+        (.diskThroughput, "hardwareDiskRefreshSeconds"),
+    ]
+
+    /// Seeds each group the document does not set explicitly, clamped to the
+    /// collector's slider range — the same rule the store applies when it seeds
+    /// a legacy value on first launch. Explicit new keys win.
+    private static func migrateLegacyPanelRefresh(
+        _ value: Value?, into result: inout [String: Value], existing: [String: Value]
+    ) -> [String] {
+        guard let value, case let .number(seconds) = value, seconds.isFinite else {
+            return ["Invalid preference; using default: \(legacyPanelRefreshKey)"]
+        }
+        let rounded = Int(seconds.rounded())
+        guard (1...8).contains(rounded) else {
+            return ["Invalid preference; using default: \(legacyPanelRefreshKey)"]
+        }
+        for entry in refreshGroupStorageKeys where existing[entry.key] == nil {
+            let seeded = SettingsStore.clamped(
+                max(rounded, entry.collector.defaultSeconds),
+                to: entry.collector.cadenceRange)
+            result[entry.key] = .number(Double(seeded))
+        }
+        return []
+    }
+
+    private static func migrateLegacyAppIconPlacement(
+        _ value: Value?, into result: inout [String: Value], existing: [String: Value]
+    ) -> [String] {
+        guard let value else { return [] }
+        let visibility: AppIconVisibility
+        var warnings: [String] = []
+        if case let .string(raw) = value, let placement = AppIconPlacement(rawValue: raw) {
+            visibility = AppIconVisibility(legacy: placement)
+            result[legacyAppIconPlacementKey] = .string(raw)
+        } else {
+            visibility = .default
+            result[legacyAppIconPlacementKey] = .string(AppIconPlacement.menuBar.rawValue)
+            warnings.append("Invalid preference; using default: \(legacyAppIconPlacementKey)")
+        }
+        let migrated: [String: Value] = [
+            "showsDockIcon": .bool(visibility.showsDockIcon),
+            "showsMenuBarIcons": .bool(visibility.showsMenuBarIcons),
+            "showsMenuBarTextInstances": .bool(visibility.showsMenuBarTextInstances),
+        ]
+        for (key, value) in migrated where existing[key] == nil {
+            result[key] = value
+        }
+        return warnings
+    }
+
     private static var brightnessPreferences: [Preference] {
         [
             boolean(
@@ -79,8 +163,12 @@ enum SettingsPreferenceCatalog {
     private static var generalPreferences: [Preference] {
         [
             enumeration("appIconPlacement", \.appIconPlacement, default: .menuBar),
+            boolean("showsDockIcon", \.showsDockIcon, default: false),
+            boolean("showsMenuBarIcons", \.showsMenuBarIcons, default: true),
+            boolean("showsMenuBarTextInstances", \.showsMenuBarTextInstances, default: true),
             enumeration("dockIconBackgroundPreference", \.dockIconBackgroundPreference, default: .system),
             enumeration("panelBackgroundStyle", \.panelBackgroundStyle, default: PanelBackgroundStyle.systemDefault),
+            enumeration("statusTrioAppearance", \.statusTrioAppearance, default: .system),
             panelLevelSliderColorPreference,
             boolean(
                 "panelLevelSliderMatchesBrightnessThickness",
@@ -116,7 +204,12 @@ enum SettingsPreferenceCatalog {
             optionalBoolean("monochromeChargingRing", \.monochromeChargingRing),
             batteryColorsPreference,
             enumeration("connectionCenterSource", \.connectionCenterSource, default: .network),
+            customCenterIconPreference,
+            enumeration("connectionCenterMetric", \.connectionCenterMetric,
+                        default: SettingsStore.defaultConnectionCenterMetric,
+                        allowed: HardwareMonitorMetric.allCases),
             enumeration("inputSourceMarkerStyle", \.inputSourceMarkerStyle, default: .systemIcon),
+            enumeration("inputSourceCaseDisplay", \.inputSourceCaseDisplay, default: .follow),
             boolean("prioritizesNetworkErrors", \.prioritizesNetworkErrors, default: true),
             bluetoothColorPreference,
             // Deliberately excluded: the AirPods ring arc colours (left / right /
@@ -139,6 +232,7 @@ enum SettingsPreferenceCatalog {
             enumeration("metricBottomIndicatorStyle", \.metricBottomIndicatorStyle,
                         default: SettingsStore.defaultMetricBottomIndicatorStyle),
             enumeration("ringStrokeStyle", \.ringStrokeStyle, default: SettingsStore.defaultRingStrokeStyle),
+            enumeration("ringShape", \.ringShape, default: SettingsStore.defaultRingShape),
             slotBindingsPreference
         ]
     }
@@ -152,13 +246,19 @@ enum SettingsPreferenceCatalog {
                    default: SettingsStore.defaultHighEnergyAppsRefreshIntervalSeconds,
                    range: SettingsStore.highEnergyAppsRefreshIntervalRange, step: 5),
             boolean("showsChargeToFullNowButton", \.showsChargeToFullNowButton, default: true),
+            boolean("showsLegacyChargeToFullButton", \.showsLegacyChargeToFullButton, default: false),
+            enumeration("legacySleepPolicy", \.legacySleepPolicy, default: .pauseCharging),
+            boolean("showsBatteryPowerModeButtons", \.showsBatteryPowerModeButtons, default: true),
             number("batteryCriticalThreshold", \.batteryCriticalThreshold,
                    default: SettingsStore.defaultBatteryCriticalThreshold, range: SettingsStore.batteryCriticalThresholdRange, step: 1),
             number("autoLowPowerThreshold", \.autoLowPowerThreshold,
                    default: SettingsStore.defaultAutoLowPowerThreshold, range: SettingsStore.autoLowPowerThresholdRange, step: 1),
             number("batteryFullThreshold", \.batteryFullThreshold,
                    default: SettingsStore.defaultBatteryFullThreshold, range: SettingsStore.batteryFullThresholdRange, step: 1),
-            boolean("autoEnablesLowPowerMode", \.autoEnablesLowPowerMode, default: false)
+            number("lowPowerAutoDisableThreshold", \.lowPowerAutoDisableThreshold,
+                   default: SettingsStore.defaultLowPowerAutoDisableThreshold, range: SettingsStore.lowPowerAutoDisableThresholdRange, step: 1),
+            boolean("autoEnablesLowPowerMode", \.autoEnablesLowPowerMode, default: false),
+            boolean("autoDisablesLowPowerModeAtThreshold", \.autoDisablesLowPowerModeAtThreshold, default: false)
         ]
     }
 
@@ -203,11 +303,21 @@ enum SettingsPreferenceCatalog {
         [
             popupOrderPreference,
             enabledSectionsPreference,
+            menuBarInstancesPreference,
+            menuBarGroupsPreference,
             boolean("popupPanelScrollAdjustsVolume", \.popupPanelScrollAdjustsVolume,
                     default: SettingsStore.defaultPopupPanelScrollAdjustsVolume),
+            boolean("popupPanelScrollWheelAdjustsSliders", \.popupPanelScrollWheelAdjustsSliders,
+                    default: SettingsStore.defaultPopupPanelScrollWheelAdjustsSliders),
             boolean("returnsToSummaryOnOpen", \.returnsToSummaryOnOpen, default: false),
+            enumeration("quickActionColumns", \.quickActionColumns, default: .four),
+            enumeration("quickActionTileHeight", \.quickActionTileHeight, default: .standard),
+            boolean("appearanceToggleKeepsAutomatic", \.appearanceToggleKeepsAutomatic, default: false),
+            boolean("cleanKeyboardBlocksPointer", \.cleanKeyboardBlocksPointer, default: false),
             boolean("showsPanelDetailsAlongside", \.showsPanelDetailsAlongside, default: false),
             boolean("showsPanelOnHover", \.showsPanelOnHover, default: false),
+            enumeration("panelOpenAnimation", \.panelOpenAnimation, default: .fade,
+                        allowed: PanelOpenAnimation.allCases),
             number("popupScrollWheelStepPercent", \.popupScrollWheelStepPercent,
                    default: SettingsStore.defaultPopupScrollWheelStepPercent,
                    range: SettingsStore.popupScrollWheelStepPercentRange, step: 0.5),
@@ -216,8 +326,81 @@ enum SettingsPreferenceCatalog {
             optionalBoolean("popupVolumeScrollFeedbackOverride", \.popupVolumeScrollFeedbackOverride),
             boolean("hardwareBackgroundHistoryEnabled", \.hardwareBackgroundHistoryEnabled,
                     default: SettingsStore.defaultHardwareBackgroundHistoryEnabled),
-            integer("hardwarePanelRefreshSeconds", \.hardwarePanelRefreshSeconds,
-                    default: SettingsStore.defaultHardwarePanelRefreshSeconds, range: 1...8),
+            integer("hardwareCPUUsageRefreshSeconds", \.hardwareCPUUsageRefreshSeconds,
+                    default: CollectionCollector.cpuUsage.defaultSeconds, range: 1...20),
+            integer("hardwareGPUUsageRefreshSeconds", \.hardwareGPUUsageRefreshSeconds,
+                    default: CollectionCollector.gpuUsage.defaultSeconds, range: 2...20),
+            integer("hardwareMemoryRefreshSeconds", \.hardwareMemoryRefreshSeconds,
+                    default: CollectionCollector.memory.defaultSeconds, range: 2...20),
+            integer("hardwareNetworkRefreshSeconds", \.hardwareNetworkRefreshSeconds,
+                    default: CollectionCollector.network.defaultSeconds, range: 1...20),
+            integer("hardwareTemperatureRefreshSeconds", \.hardwareTemperatureRefreshSeconds,
+                    default: CollectionCollector.temperature.defaultSeconds, range: 4...20),
+            integer("hardwareFanForegroundRefreshSeconds", \.hardwareFanForegroundRefreshSeconds,
+                    default: CollectionCollector.fan.foregroundDefaultSeconds,
+                    range: CollectionCollector.fan.foregroundRange),
+            integer("hardwareFanBackgroundRefreshSeconds", \.hardwareFanBackgroundRefreshSeconds,
+                    default: CollectionCollector.fan.backgroundDefaultSeconds,
+                    range: CollectionCollector.fan.backgroundRange),
+            integer("hardwareDiskRefreshSeconds", \.hardwareDiskRefreshSeconds,
+                    default: CollectionCollector.diskThroughput.defaultSeconds, range: 1...20),
+            integer("hardwareCPUFrequencyRefreshSeconds", \.hardwareCPUFrequencyRefreshSeconds,
+                    default: CollectionCollector.cpuFrequency.defaultSeconds, range: 2...20),
+            integer("hardwareDiskCapacityRefreshSeconds", \.hardwareDiskCapacityRefreshSeconds,
+                    default: CollectionCollector.diskCapacity.defaultSeconds, range: 10...300),
+            integer("hardwareCPUUsageForegroundRefreshSeconds", \.hardwareCPUUsageForegroundRefreshSeconds,
+                    default: CollectionCollector.cpuUsage.foregroundDefaultSeconds,
+                    range: CollectionCollector.cpuUsage.foregroundRange),
+            integer("hardwareCPUUsageBackgroundRefreshSeconds", \.hardwareCPUUsageBackgroundRefreshSeconds,
+                    default: CollectionCollector.cpuUsage.backgroundDefaultSeconds,
+                    range: CollectionCollector.cpuUsage.backgroundRange),
+            integer("hardwareCPUFrequencyForegroundRefreshSeconds", \.hardwareCPUFrequencyForegroundRefreshSeconds,
+                    default: CollectionCollector.cpuFrequency.foregroundDefaultSeconds,
+                    range: CollectionCollector.cpuFrequency.foregroundRange),
+            integer("hardwareCPUFrequencyBackgroundRefreshSeconds", \.hardwareCPUFrequencyBackgroundRefreshSeconds,
+                    default: CollectionCollector.cpuFrequency.backgroundDefaultSeconds,
+                    range: CollectionCollector.cpuFrequency.backgroundRange),
+            integer("hardwareGPUUsageForegroundRefreshSeconds", \.hardwareGPUUsageForegroundRefreshSeconds,
+                    default: CollectionCollector.gpuUsage.foregroundDefaultSeconds,
+                    range: CollectionCollector.gpuUsage.foregroundRange),
+            integer("hardwareGPUUsageBackgroundRefreshSeconds", \.hardwareGPUUsageBackgroundRefreshSeconds,
+                    default: CollectionCollector.gpuUsage.backgroundDefaultSeconds,
+                    range: CollectionCollector.gpuUsage.backgroundRange),
+            integer("hardwareMemoryForegroundRefreshSeconds", \.hardwareMemoryForegroundRefreshSeconds,
+                    default: CollectionCollector.memory.foregroundDefaultSeconds,
+                    range: CollectionCollector.memory.foregroundRange),
+            integer("hardwareMemoryBackgroundRefreshSeconds", \.hardwareMemoryBackgroundRefreshSeconds,
+                    default: CollectionCollector.memory.backgroundDefaultSeconds,
+                    range: CollectionCollector.memory.backgroundRange),
+            integer("hardwareNetworkForegroundRefreshSeconds", \.hardwareNetworkForegroundRefreshSeconds,
+                    default: CollectionCollector.network.foregroundDefaultSeconds,
+                    range: CollectionCollector.network.foregroundRange),
+            integer("hardwareNetworkBackgroundRefreshSeconds", \.hardwareNetworkBackgroundRefreshSeconds,
+                    default: CollectionCollector.network.backgroundDefaultSeconds,
+                    range: CollectionCollector.network.backgroundRange),
+            integer("hardwareDiskForegroundRefreshSeconds", \.hardwareDiskForegroundRefreshSeconds,
+                    default: CollectionCollector.diskThroughput.foregroundDefaultSeconds,
+                    range: CollectionCollector.diskThroughput.foregroundRange),
+            integer("hardwareDiskBackgroundRefreshSeconds", \.hardwareDiskBackgroundRefreshSeconds,
+                    default: CollectionCollector.diskThroughput.backgroundDefaultSeconds,
+                    range: CollectionCollector.diskThroughput.backgroundRange),
+            integer("hardwareDiskCapacityForegroundRefreshSeconds", \.hardwareDiskCapacityForegroundRefreshSeconds,
+                    default: CollectionCollector.diskCapacity.foregroundDefaultSeconds,
+                    range: CollectionCollector.diskCapacity.foregroundRange),
+            integer("hardwareDiskCapacityBackgroundRefreshSeconds", \.hardwareDiskCapacityBackgroundRefreshSeconds,
+                    default: CollectionCollector.diskCapacity.backgroundDefaultSeconds,
+                    range: CollectionCollector.diskCapacity.backgroundRange),
+            integer("hardwareTemperatureForegroundRefreshSeconds", \.hardwareTemperatureForegroundRefreshSeconds,
+                    default: CollectionCollector.temperature.foregroundDefaultSeconds,
+                    range: CollectionCollector.temperature.foregroundRange),
+            integer("hardwareTemperatureBackgroundRefreshSeconds", \.hardwareTemperatureBackgroundRefreshSeconds,
+                    default: CollectionCollector.temperature.backgroundDefaultSeconds,
+                    range: CollectionCollector.temperature.backgroundRange),
+            integer("hardwareTopAppsRefreshSeconds", \.hardwareTopAppsRefreshSeconds,
+                    default: SettingsStore.defaultHardwareTopAppsRefreshSeconds, range: 1...20),
+            integer("hardwareUIRefreshIntervalSeconds", \.hardwareUIRefreshIntervalSeconds,
+                    default: SettingsStore.defaultHardwareUIRefreshIntervalSeconds,
+                    range: SettingsStore.hardwareUIRefreshIntervalRange),
             integer("hardwareHistoryWindowMinutes", \.hardwareHistoryWindowMinutes,
                     default: SettingsStore.defaultHardwareHistoryWindowMinutes,
                     range: 1...5),
@@ -228,13 +411,19 @@ enum SettingsPreferenceCatalog {
             number("hardwareUploadCapMbps", \.hardwareUploadCapMbps,
                    default: SettingsStore.defaultHardwareUploadCapMbps,
                    range: SettingsStore.hardwareSpeedCapRange, step: 1),
+            enumeration("hardwareSpeedUnitStyle", \.hardwareSpeedUnitStyle,
+                        default: .standard, allowed: SpeedUnitStyle.allCases),
+            enumeration("hardwareTemperatureUnitStyle",
+                        \.hardwareRingConfiguration.temperatureUnitStyle,
+                        default: .compact, allowed: TemperatureUnitStyle.allCases),
             boolean("showsHardwareRings", \.showsHardwareRings, default: true),
             boolean("showsHardwareSummaryRow", \.showsHardwareSummaryRow, default: true),
             boolean("showsHardwareTopApps", \.showsHardwareTopApps, default: true),
             enabledHardwareRingSlotsPreference,
             enabledHardwareSummaryMetricsPreference,
             enumeration("memoryRingDisplayMode", \.memoryRingDisplayMode,
-                        default: .used, allowed: RingValueDisplayMode.allCases),
+                        default: .used, allowed: MemoryRingDisplayMode.allCases),
+            boolean("includesPurgeableInMemoryUsed", \.includesPurgeableInMemoryUsed, default: false),
             enumeration("ssdRingDisplayMode", \.ssdRingDisplayMode,
                         default: .used, allowed: RingValueDisplayMode.allCases),
             boolean("hardwareRingSplitGapProgress", \.hardwareRingSplitGapProgress, default: false),
@@ -248,10 +437,52 @@ enum SettingsPreferenceCatalog {
                         default: .temperature, allowed: HardwareRingCenterContent.allCases),
             enumeration("gpuRingCenterContent", \.gpuRingCenterContent,
                         default: .temperature, allowed: HardwareRingCenterContent.allCases)
-            // Appearance-only ring colours (hardwareMonitorMetricColors and
-            // hardwareDiskRingColor) are intentionally excluded from settings
-            // transfer: they are per-surface cosmetics, not portable preferences.
+            // Appearance-only ring colours (hardwareMonitorMetricColors,
+            // hardwareDiskRingColor and the #398 memory-pressure colours) are
+            // intentionally excluded from settings transfer: they are
+            // per-surface cosmetics, not portable preferences.
         ]
+    }
+
+    /// The custom centre glyph travels as its JSON-encoded menu-bar icon spec so
+    /// an exported custom middle icon survives import (including the face and
+    /// bold choice of a character). Assets are rejected here because the centre
+    /// renderer cannot draw them; they stay menu-bar-only.
+    private static var customCenterIconPreference: Preference {
+        Preference(
+            key: "connectionCenterCustomIcon",
+            defaultValue: .null,
+            read: { store in
+                guard let icon = store.connectionCenterCustomIcon,
+                      let data = try? JSONEncoder().encode(icon),
+                      let json = String(data: data, encoding: .utf8) else {
+                    return .null
+                }
+                return .string(json)
+            },
+            isValid: { value in
+                switch value {
+                case .null: true
+                case let .string(json): decodedCenterCustomIcon(json) != nil
+                default: false
+                }
+            },
+            write: { value, store in
+                switch value {
+                case .null: store.connectionCenterCustomIcon = nil
+                case let .string(json): store.connectionCenterCustomIcon = decodedCenterCustomIcon(json)
+                default: break
+                }
+            }
+        )
+    }
+
+    private static func decodedCenterCustomIcon(_ json: String) -> MenuBarIconSpec? {
+        guard let data = json.data(using: .utf8),
+              let icon = try? JSONDecoder().decode(MenuBarIconSpec.self, from: data) else {
+            return nil
+        }
+        return SettingsStore.drawableCenterCustomIcon(icon)
     }
 
     private static func mapped<T>(
@@ -451,7 +682,7 @@ enum SettingsPreferenceCatalog {
     }
 
     private static func validBatteryColor(_ raw: String) -> Bool {
-        if raw == "system" { return true }
+        if raw == "system" || raw == "primary" { return true }
         if raw.hasPrefix("preset:") {
             return BatteryStatusColorPreset(rawValue: String(raw.dropFirst("preset:".count))) != nil
         }
@@ -520,6 +751,83 @@ enum SettingsPreferenceCatalog {
                            store.setPopupSection(section, enabled: enabled.contains(section))
                        }
                    })
+    }
+
+    private static var menuBarInstancesPreference: Preference {
+        let encoder = JSONEncoder()
+        // The value is compared and exported as text, so key order must be
+        // stable across processes; JSONEncoder does not promise that by default.
+        encoder.outputFormatting = [.sortedKeys]
+        let decoder = JSONDecoder()
+        func encode(_ config: MenuBarInstancesConfiguration) -> Value {
+            // Instances encode both the complete nested payload and the flat
+            // v1.12 text projection, so a new backup remains downgrade-readable.
+            guard let data = try? encoder.encode(config), let text = String(data: data, encoding: .utf8) else {
+                return .string("")
+            }
+            return .string(text)
+        }
+        func decode(_ value: Value) -> MenuBarInstancesConfiguration? {
+            guard case .string(let text) = value,
+                  let data = text.data(using: .utf8),
+                  let config = try? decoder.decode(MenuBarInstancesConfiguration.self, from: data) else {
+                return nil
+            }
+            guard config.instances.count <= 20 else { return nil }
+            return MenuBarInstancesPersistence.withoutLegacyStamp(config).validated().config
+        }
+        return Preference(
+            key: "menuBarInstances",
+            defaultValue: encode(.empty),
+            read: { encode($0.menuBarInstances) },
+            isValid: { decode($0) != nil },
+            write: { value, store in
+                guard let config = decode(value) else { return }
+                store.menuBarInstances = config
+            }
+        )
+    }
+
+    /// Merged menu-bar items (issue #454).
+    ///
+    /// Exported alongside `menuBarInstances` because a group references its
+    /// members by instance id and the instance document preserves those ids, so
+    /// a transferred document restores the same grouping instead of silently
+    /// un-merging everything. The auto-join preference and explicit independent
+    /// choices travel in this same payload, so importing never runs a bulk move.
+    private static var menuBarGroupsPreference: Preference {
+        Preference(
+            key: "menuBarGroups",
+            defaultValue: encodeMenuBarGroups(.initial),
+            read: { encodeMenuBarGroups($0.menuBarGroups) },
+            isValid: { decodeMenuBarGroups($0) != nil },
+            write: { value, store in
+                guard let config = decodeMenuBarGroups(value) else { return }
+                let liveInstanceIDs = Set(store.menuBarInstances.instances.map(\.id))
+                store.menuBarGroups = config.validated(liveInstanceIDs: liveInstanceIDs).config
+            }
+        )
+    }
+
+    private static func encodeMenuBarGroups(_ config: MenuBarGroupsConfiguration) -> Value {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(config),
+              let text = String(data: data, encoding: .utf8) else {
+            return .string("")
+        }
+        return .string(text)
+    }
+
+    private static func decodeMenuBarGroups(_ value: Value) -> MenuBarGroupsConfiguration? {
+        guard case .string(let text) = value,
+              let data = text.data(using: .utf8),
+              let config = try? JSONDecoder().decode(MenuBarGroupsConfiguration.self, from: data) else {
+            return nil
+        }
+        // `validated()` preserves the default and up to ten custom groups, so an oversized import is
+        // repaired instead of falling back to an empty configuration.
+        return config.validated().config
     }
 
     /// Per-ring visibility for the status-panel summary, exported so a transfer

@@ -44,11 +44,36 @@ struct HardwareRingValueSpec: Equatable {
     let progress: Double
 }
 
+/// The two values a percentage ring draws: the number in the top gap and the
+/// arc's fill. Split out so the "no reading yet" case cannot silently become a
+/// measured-looking `0%`.
+struct HardwareRingPercentSpec: Equatable {
+    let topText: String
+    let progress: Double
+}
+
 enum HardwareRingValuePresentation {
+    /// - Parameters:
+    ///   - pressurePercent: 0–100 from `MemoryReader.pressurePercent()`, used only
+    ///     when `mode == .pressure`. `nil` renders placeholders, never `0%`.
+    ///   - pressureLabel: localised level text (normal/warning/critical) shown in
+    ///     the centre in pressure mode; caller supplies it because this type is
+    ///     locale-independent and unit-testable.
     static func memory(usedPercent: Double?, totalBytes: UInt64,
-                       mode: RingValueDisplayMode) -> HardwareRingValueSpec {
+                       mode: MemoryRingDisplayMode,
+                       pressurePercent: Int? = nil,
+                       pressureLabel: String = "") -> HardwareRingValueSpec {
+        if mode == .pressure {
+            guard let pressurePercent else {
+                return HardwareRingValueSpec(topText: "—", centerText: "--", progress: 0)
+            }
+            let fraction = min(1, max(0, Double(pressurePercent) / 100))
+            return HardwareRingValueSpec(topText: topText(fraction),
+                                         centerText: pressureLabel,
+                                         progress: fraction)
+        }
         guard let usedPercent, usedPercent.isFinite else {
-            return HardwareRingValueSpec(topText: "0%", centerText: "--", progress: 0)
+            return HardwareRingValueSpec(topText: "--", centerText: "--", progress: 0)
         }
         let used = min(1, max(0, usedPercent / 100))
         let fraction = mode == .used ? used : 1 - used
@@ -61,7 +86,7 @@ enum HardwareRingValuePresentation {
     static func disk(usedFraction: Double?, totalBytes: Int64?, freeBytes: Int64?,
                      mode: RingValueDisplayMode) -> HardwareRingValueSpec {
         guard let usedFraction, usedFraction.isFinite else {
-            return HardwareRingValueSpec(topText: "0%", centerText: "--", progress: 0)
+            return HardwareRingValueSpec(topText: "--", centerText: "--", progress: 0)
         }
         let used = min(1, max(0, usedFraction))
         let fraction = mode == .used ? used : 1 - used
@@ -72,6 +97,21 @@ enum HardwareRingValuePresentation {
         }
         let center = bytes.map { HardwareDetailFormat.compactDisk(Double($0)) } ?? "--"
         return HardwareRingValueSpec(topText: topText(fraction), centerText: center, progress: fraction)
+    }
+
+    /// A CPU/GPU usage ring's gap percentage and arc fill.
+    ///
+    /// A sample that carries no value yet (the first read after launch or a long
+    /// panel close is a baseline read, so it reports nothing) draws the same
+    /// placeholder the ring centre uses. Rendering it as `0%` claimed a measured
+    /// idle CPU that had not been measured, which is what made the panel open on
+    /// a fake zero before the first real sample landed.
+    static func percent(_ sample: HardwareMetricSample?) -> HardwareRingPercentSpec {
+        guard let value = sample?.value, value.isFinite else {
+            return HardwareRingPercentSpec(topText: "--", progress: 0)
+        }
+        let fraction = min(1, max(0, value / 100))
+        return HardwareRingPercentSpec(topText: topText(fraction), progress: fraction)
     }
 
     static func usedDiskBytes(totalBytes: Int64?, freeBytes: Int64?) -> Int64? {

@@ -28,14 +28,20 @@ struct HardwareRingStrip: View {
     /// status panel refreshes as often as every second, and a 0.55 s tween per
     /// update kept the display link busy almost continuously on Debug builds.
     var animatesProgress: Bool = true
-    /// Ring value semantics for RAM and SSD; CPU/GPU are always consumed.
-    var memoryDisplayMode: RingValueDisplayMode = .used
+    /// Ring value semantics for RAM (including pressure) and SSD (used/remaining only).
+    var memoryDisplayMode: MemoryRingDisplayMode = .used
+    /// Localised level text shown in the memory ring centre in pressure mode.
+    var pressureLabel: String = ""
     var ssdDisplayMode: RingValueDisplayMode = .used
     /// What the CPU/GPU ring draws in its center. GPU only supports temperature
     /// today; when monitoring is off both rings drop the temperature reading.
     var cpuCenterContent: HardwareRingCenterContent = .temperature
     var gpuCenterContent: HardwareRingCenterContent = .temperature
     var temperatureMonitoringEnabled: Bool = true
+    /// How the CPU/GPU ring centre spells temperature: "50°" (compact) or
+    /// "50°C" (full). Mirrors the menu-bar / Dock setting so every surface
+    /// agrees on the unit.
+    var temperatureUnitStyle: TemperatureUnitStyle = .compact
     /// Whether each ring's progress is split across the top gap (left half
     /// 0–50%, right half 50–100%) instead of the gap absorbing it (#375).
     var splitGapProgress: Bool = false
@@ -55,8 +61,9 @@ struct HardwareRingStrip: View {
     /// card can show the selected external total without per-frame filesystem
     /// work.
     @State private var externalVolumes: [DiskVolumeReading] = []
+    @State private var loadedExternalVolumes = false
     /// Pointer-enter glow so a clickable glass card reads as interactive
-    /// (matches the keep-awake capsule in QuickActionsCardView).
+    /// (matches the quick-action tiles in QuickActionsCardView).
     @State private var hoveredSlot: HardwareRingSlot?
     /// Card strategy and appearance, so the solid branch can substitute the
     /// neutral hardware hover / rim instead of the glass white overlay.
@@ -85,15 +92,25 @@ struct HardwareRingStrip: View {
             }
         }
         .task(id: showsSSDCapacity) {
-            // Only the visible SSD ring needs the one-shot volume lookup; a
-            // CPU-only or GPU-only strip must not touch the filesystem.
-            guard showsSSDCapacity else { return }
-            if disk.freeBytes == nil { disk = DiskCapacitySample.current() }
-            if externalVolumes.isEmpty { externalVolumes = DiskCapacityReader.externalVolumes() }
+            guard showsSSDCapacity, disk.totalBytes == nil else { return }
+            let capacity = await DiskCapacityReader.loadSummaryCapacity()
+            guard !Task.isCancelled else { return }
+            disk = capacity
+        }
+        .task(id: needsExternalVolumes) {
+            guard needsExternalVolumes, !loadedExternalVolumes else { return }
+            let volumes = await DiskCapacityReader.loadExternalVolumes()
+            guard !Task.isCancelled else { return }
+            externalVolumes = volumes
+            loadedExternalVolumes = true
         }
     }
 
     private var showsSSDCapacity: Bool { visibleSlots.contains(.ssd) }
+
+    private var needsExternalVolumes: Bool {
+        showsSSDCapacity && !ssdSelectedExternalPaths.isEmpty && (carded || ssdIncludeExternalInPercent)
+    }
 
     /// Capacity of the external volumes the user ticked, summed. Empty selection
     /// gives a zero total, so the SSD card shows no external footer by default.
@@ -166,9 +183,24 @@ struct HardwareRingStrip: View {
                 else if hoveredSlot == slot { hoveredSlot = nil }
             }
             .accessibilityLabel(slot.label)
+            .accessibilityValue(Self.ringAccessibilityValue(spec(for: slot)))
         } else {
             ringCard(slot)
         }
+    }
+
+    /// The ring draws its percentage and centre reading in a canvas, so neither
+    /// reaches the accessibility tree on its own. Expose both as the button's
+    /// value; without this VoiceOver only announces "CPU", "GPU", "RAM" or
+    /// "SSD" and the user cannot hear the actual reading.
+    private static func ringAccessibilityValue(_ spec: RingSlotSpec) -> String {
+        ringAccessibilityValue(top: spec.top, center: spec.center)
+    }
+
+    static func ringAccessibilityValue(top: String, center: String) -> String {
+        [top, center]
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
     }
 
     private static func detailKind(for slot: HardwareRingSlot) -> HardwareDetailKind {
@@ -201,20 +233,24 @@ struct HardwareRingStrip: View {
         case .cpu:
             let useTemperature = temperatureMonitoringEnabled && cpuCenterContent == .temperature
             let center = useTemperature ? temperatureText(.cpuTemperature) : frequencyText()
-            return RingSlotSpec(top: percentText(.cpuUsage), center: center, progress: percent(.cpuUsage),
+            let percent = HardwareRingValuePresentation.percent(sample(.cpuUsage))
+            return RingSlotSpec(top: percent.topText, center: center, progress: percent.progress,
                                 color: color(.cpuUsage), centerScale: fittedCenterScale(center, base: 1.05),
                                 footerPrimary: nil, footerSecondary: nil)
         case .gpu:
             let useTemperature = temperatureMonitoringEnabled && gpuCenterContent == .temperature
             let center = useTemperature ? temperatureText(.gpuTemperature) : "--"
-            return RingSlotSpec(top: percentText(.gpuUsage), center: center, progress: percent(.gpuUsage),
+            let percent = HardwareRingValuePresentation.percent(sample(.gpuUsage))
+            return RingSlotSpec(top: percent.topText, center: center, progress: percent.progress,
                                 color: color(.gpuUsage), centerScale: fittedCenterScale(center, base: 1.05),
                                 footerPrimary: nil, footerSecondary: nil)
         case .ram:
             let value = HardwareRingValuePresentation.memory(
                 usedPercent: sample(.memoryUsage)?.value,
                 totalBytes: ProcessInfo.processInfo.physicalMemory,
-                mode: memoryDisplayMode)
+                mode: memoryDisplayMode,
+                pressurePercent: hardware.panelSnapshot.memoryPressure?.percent,
+                pressureLabel: pressureLabel)
             return RingSlotSpec(top: value.topText, center: value.centerText, progress: value.progress,
                                 color: color(.memoryUsage), centerScale: fittedCenterScale(value.centerText, base: 0.8),
                                 footerPrimary: nil, footerSecondary: nil)
@@ -259,33 +295,29 @@ struct HardwareRingStrip: View {
         snapshot.samples[id]
     }
 
-    private func percent(_ id: HardwareMetricID) -> Double {
-        guard let sample = sample(id), let value = sample.value, value.isFinite else { return 0 }
-        return min(1, max(0, value / 100))
-    }
-
     private func fittedCenterScale(_ text: String, base: Double) -> Double {
         let count = text.count
         guard count > 4 else { return base }
         return max(0.52, base * 4.0 / Double(count))
     }
 
-    private func percentText(_ id: HardwareMetricID?) -> String {
-        if let id {
-            return "\(Int((percent(id) * 100).rounded()))%"
-        }
-        return "\(Int(((disk.usedFraction ?? 0) * 100).rounded()))%"
-    }
-
     private func temperatureText(_ id: HardwareMetricID) -> String {
         guard let sample = sample(id), let value = sample.value, value.isFinite else { return "--" }
-        return "\(Int(value.rounded()))°"
+        return Self.temperatureCenterText(value, style: temperatureUnitStyle)
+    }
+
+    /// The ring-centre temperature reading for the active unit style. Shared
+    /// with the menu-bar / Dock ring text so the panel cannot drift back to a
+    /// bare "91°" when the user picked the full "91°C" spelling.
+    static func temperatureCenterText(_ value: Double, style: TemperatureUnitStyle) -> String {
+        style.text(for: value)
     }
 
     /// Compact estimated CPU clock for the ring center, e.g. "3.2G".
     private func frequencyText() -> String {
         guard let frequency = hardware.snapshot.cpuFrequency else { return "--" }
-        let value = frequency.performanceGHz ?? frequency.efficiencyGHz ?? frequency.superGHz
+        let value = frequency.overallGHz
+            ?? frequency.performanceGHz ?? frequency.efficiencyGHz ?? frequency.superGHz
         guard let value, value.isFinite, value > 0 else { return "--" }
         return String(format: "%.1fG", value)
     }
@@ -332,8 +364,9 @@ struct MenuBarIconPreviewGrid: View {
 /// SwiftUI host.
 enum HardwareRingSceneBuilder {
     static func outerRing(progress: Double, color: IconRGBA, splitGapProgress: Bool) -> OuterRingState {
-        OuterRingState(
-            segments: [RingSegmentState(progress: progress, color: .custom(color))],
+        let role: IconColorRole = color.isPrimaryAdaptive ? .primary : .custom(color)
+        return OuterRingState(
+            segments: [RingSegmentState(progress: progress, color: role)],
             gap: .value,
             layout: .standard,
             accessory: nil,
@@ -468,17 +501,31 @@ struct AnimatedSceneIcon: View {
         }
     }
 
+    /// Splits a centre reading into the large numeric part and the small unit
+    /// suffix drawn as a superscript. Frequency ("3.2G"), "--" and other
+    /// readings return a nil unit and keep the plain centred treatment.
+    static func centerValueParts(_ center: String) -> (number: String, unit: String?) {
+        guard center.count > 1 else { return (center, nil) }
+        if center.hasSuffix("°C") {
+            return (String(center.dropLast(2)), "°C")
+        }
+        if center.hasSuffix("°") {
+            return (String(center.dropLast()), "°")
+        }
+        return (center, nil)
+    }
+
     @ViewBuilder
     private func centerValueText(side: CGFloat) -> some View {
         let fontSize = side * 0.285 * centerScale
-        if center.count > 1, center.hasSuffix("°") {
-            let number = String(center.dropLast())
-            Text(number)
+        let parts = Self.centerValueParts(center)
+        if let unit = parts.unit {
+            Text(parts.number)
                 .font(.system(size: fontSize, weight: .regular))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
                 .overlay(alignment: .topTrailing) {
-                    Text("°")
+                    Text(unit)
                         .font(.system(size: fontSize * 0.5, weight: .regular))
                         .foregroundStyle(.primary)
                         .offset(x: fontSize * 0.35, y: -fontSize * 0.05)
@@ -494,7 +541,7 @@ struct AnimatedSceneIcon: View {
 
 /// Disk capacity for the SSD preview. `FileManager` volume keys are cheap enough
 /// to read once when the preview appears; no polling is added.
-struct DiskCapacitySample {
+struct DiskCapacitySample: Sendable {
     let usedFraction: Double?
     let freeBytes: Int64?
     let totalBytes: Int64?

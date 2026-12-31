@@ -101,7 +101,8 @@ struct NotchEditorStrings {
 extension FeatureStrings {
     static func notchEditor(_ language: AppLanguage) -> NotchEditorStrings {
         switch language {
-        case .enUS: return NotchEditorStrings(
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS: return NotchEditorStrings(
             layout: "Layout",
             content: "Content",
             activity: "Activity",

@@ -102,3 +102,7 @@ Companion CLI: Packages/ZtatPowerGuard/Sources/ZtatPowerGuardCLI (ztat-hold) ─
 ### ZtatCleaner 原生应用卸载与深度清理套件 (`Packages/ZtatCleaner`)
 20. **零空闲进程内哨兵与纯公开 API 架构**：废纸篓哨兵（`TrashSentinelMonitor`）采用进程内 CoreServices `FSEventStream` 且默认关闭（零空闲 CPU/内存开销，无需额外常驻 LaunchAgent）；PKG 收据管理器采用公开 `/var/db/receipts` + `/usr/bin/lsbom` 解析（零私有框架链接）；架构瘦身采用纯 Swift Mach-O 32/64 位 FAT 解析与原子切片替换（无需 Xcode `lipo`）。
 21. **多层路径安全围栏与可逆废纸篓打包**：`SafePathGuard` 硬拦截全部系统根目录、用户主目录、核心 Library 根目录、`ztat` 应用本体、用户配置的扫描根目录以及 `.git` 源码仓库；全部清理操作打包移入带时间戳的废纸篓目录并保留最近 10 次可一键还原的持久化历史记录；`CleanerSettingsStore` 严格隔离于 `dev.ztat.app.cleaner`。
+
+### 七路同步的运行时边界
+22. **状态与监控**：主状态图标继续复用位图池，额外菜单组不启动；Trio 只消费保活状态，不再启动独立睡眠控制。Stats 以 Carbon 注册用户选定的快捷键，重载/退出时释放；SMART 和连通性探测保留消费门控。
+23. **窗口与文件**：岛的屏幕重配置合并后按 UUID 定位；Dock 预览在后台枚举、交付回主线程时复核会话；系统数据目录按 fd 相对遍历且清理和扫描互斥。取舍与回归见 [同步对账](docs/sync/1.1.6.md)。

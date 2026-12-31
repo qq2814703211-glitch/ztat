@@ -171,7 +171,8 @@ struct NotchAgentStrings {
 extension FeatureStrings {
     static func notchAgents(_ language: AppLanguage) -> NotchAgentStrings {
         switch language {
-        case .enUS: return .enUS
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS: return .enUS
         case .ptBR: return .ptBR
         case .es: return .es
         case .sk: return .sk

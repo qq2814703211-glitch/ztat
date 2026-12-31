@@ -198,6 +198,8 @@ public struct StatsNativeGlobalSettingsView: View {
     @ObservedObject private var l10n = ZtatLocalizationStore.shared
 
     @State private var temperatureUnit: String = Store.shared.string(key: "temperature_units", defaultValue: "system")
+    // ZTAT-PATCH: Surface Stats recovery policy in the unified host, off by default.
+    @State private var keepNotifications = Store.shared.bool(key: "keep_notifications", defaultValue: false)
     @State private var keepMenuBarPosition: Bool = Store.shared.bool(key: "keep_menubar_positions", defaultValue: false)
     @State private var combinedDisplay: String = CombinedModulesWidget.current.rawValue
     @State private var combinedSpacing: String = Store.shared.string(key: "CombinedModules_spacing", defaultValue: "none")
@@ -245,6 +247,10 @@ public struct StatsNativeGlobalSettingsView: View {
                         }
                     )
                 )
+                Toggle(ZtatL10n.tr("恢复正常后保留通知", "Keep notifications after recovery"), isOn: $keepNotifications)
+                    .onChange(of: keepNotifications) { _, value in
+                        Store.shared.set(key: "keep_notifications", value: value)
+                    }
             }
 
             Section(ZtatL10n.tr("菜单栏弹窗融合风格", "Menu Bar Popover Style")) {
@@ -444,6 +450,7 @@ public struct StatsNativeGlobalSettingsView: View {
 
     private func reloadStateFromStore() {
         temperatureUnit = Store.shared.string(key: "temperature_units", defaultValue: "system")
+        keepNotifications = Store.shared.bool(key: "keep_notifications", defaultValue: false)
         keepMenuBarPosition = Store.shared.bool(key: "keep_menubar_positions", defaultValue: false)
         combinedDisplay = CombinedModulesWidget.current.rawValue
         combinedSpacing = Store.shared.string(key: "CombinedModules_spacing", defaultValue: "none")

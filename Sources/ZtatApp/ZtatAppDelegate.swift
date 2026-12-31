@@ -199,6 +199,11 @@ final class ZtatAppDelegate: NSObject, NSApplicationDelegate, ZtatHubPanelConten
         ZtatCleanerHost.shared.openUninstaller(for: first)
     }
 
+    // ZTAT-PATCH: Let an active recording finish before tearing down the shared app.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        ZtatVorssaintHost.shared.prepareTermination(sender)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         for source in signalSources {
             source.cancel()

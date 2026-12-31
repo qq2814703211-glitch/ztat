@@ -1,4 +1,4 @@
-enum StatusPanelRoute: Equatable, Sendable {
+enum StatusPanelRoute: Hashable, Sendable {
     case summary
     case battery
     case wifi
@@ -19,4 +19,12 @@ enum StatusPanelDetailPresentation: Equatable, Sendable {
     case inline
     /// The detail opens in an attached panel beside the summary.
     case alongside
+}
+
+/// How a menu-bar instance opened the panel. Nil means no instance opened it.
+enum InstancePanelMode: Equatable, Sendable {
+    /// The detail owns the panel; the summary and footer stay hidden.
+    case detailOnly
+    /// The summary stays in the main window and the detail is hosted beside it.
+    case withSummary
 }

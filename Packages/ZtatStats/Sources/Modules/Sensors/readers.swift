@@ -27,16 +27,13 @@ internal class SensorsReader: Reader<Sensors_List> {
     private var HIDState: Bool {
         Store.shared.bool(key: "Sensors_hid", defaultValue: false)
     }
-    private var unknownSensorsState: Bool
+    private var unknownSensorsState: Bool = Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
     
     private var channels: CFMutableDictionary? = nil
     private var subscription: IOReportSubscriptionRef? = nil
     private var powers: (CPU: Double, GPU: Double, ANE: Double, RAM: Double, PCI: Double) = (0.0, 0.0, 0.0, 0.0, 0.0)
     
-    init(callback: @escaping (T?) -> Void = {_ in }) {
-        self.unknownSensorsState = Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
-        super.init(.sensors, callback: callback)
-        
+    public override func setup() {
         self.channels = self.getChannels()
         var dict: Unmanaged<CFMutableDictionary>?
         self.subscription = IOReportCreateSubscription(nil, self.channels, &dict, 0, nil)
@@ -178,7 +175,6 @@ internal class SensorsReader: Reader<Sensors_List> {
         
         var cpuSensors = sensors.filter({ $0.group == .CPU && $0.type == .temperature && $0.average }).map{ $0.value }
         var gpuSensors = sensors.filter({ $0.group == .GPU && $0.type == .temperature && $0.average }).map{ $0.value }
-        let fanSensors = sensors.filter({ $0.type == .fan && !$0.isComputed })
         
         #if arch(arm64)
         if self.HIDState {
@@ -250,17 +246,8 @@ internal class SensorsReader: Reader<Sensors_List> {
                 }
             }
         }
-        if !fanSensors.isEmpty && fanSensors.count > 1 {
-            if let f = fanSensors.max(by: { $0.value < $1.value }) as? Fan {
-                if let idx = sensors.firstIndex(where: { $0.key == "Fastest fan" }) {
-                    if var fan = sensors[idx] as? Fan {
-                        fan.value = f.value
-                        fan.minSpeed = f.minSpeed
-                        fan.maxSpeed = f.maxSpeed
-                        sensors[idx] = fan
-                    }
-                }
-            }
+        if let idx = sensors.firstIndex(where: { $0.key == "Fastest fan" }), let fan = self.fastestFan(sensors) {
+            sensors[idx] = fan
         }
         
         if let PSTRSensor = sensors.first(where: { $0.key == "PSTR"}), PSTRSensor.value > 0 {
@@ -314,8 +301,6 @@ internal class SensorsReader: Reader<Sensors_List> {
         }
         #endif
         
-        let fanSensors = sensors.filter({ $0.type == .fan && !$0.isComputed })
-        
         if !cpuSensors.isEmpty {
             let value = cpuSensors.reduce(0, +) / Double(cpuSensors.count)
             list.append(Sensor(key: "Average CPU", name: "Average CPU", value: value, group: .CPU, type: .temperature, platforms: Platform.all, isComputed: true))
@@ -330,10 +315,8 @@ internal class SensorsReader: Reader<Sensors_List> {
                 list.append(Sensor(key: "Hottest GPU", name: "Hottest GPU", value: max, group: .GPU, type: .temperature, platforms: Platform.all, isComputed: true))
             }
         }
-        if !fanSensors.isEmpty && fanSensors.count > 1 {
-            if let f = fanSensors.max(by: { $0.value < $1.value }) as? Fan {
-                list.append(Fan(id: -1, key: "Fastest fan", name: "Fastest fan", minSpeed: f.minSpeed, maxSpeed: f.maxSpeed, value: f.value, mode: .automatic, isComputed: true))
-            }
+        if let fan = self.fastestFan(sensors) {
+            list.append(fan)
         }
         
         // Init total power since launched, only if Total Power sensor is available
@@ -363,6 +346,16 @@ internal class SensorsReader: Reader<Sensors_List> {
 // MARK: - Fans
 
 extension SensorsReader {
+    private func fastestFan(_ sensors: [Sensor_p]) -> Fan? {
+        let fans = sensors.compactMap { $0 as? Fan }.filter { !$0.isComputed }
+        guard fans.count > 1, let fastest = fans.max(by: { $0.value < $1.value }) else { return nil }
+        return Fan(
+            id: -1, key: "Fastest fan", name: "Fastest fan",
+            minSpeed: fastest.minSpeed, maxSpeed: fastest.maxSpeed, value: fastest.value, mode: .automatic,
+            maxPercentage: fans.compactMap { $0.speedPercentage }.max(), isComputed: true
+        )
+    }
+
     private func loadFans(_ count: Int) -> [Sensor_p] {
         debug("Found \(Int(count)) fans", log: self.log)
         

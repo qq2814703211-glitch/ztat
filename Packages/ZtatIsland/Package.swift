@@ -18,7 +18,7 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.10.0"),
         // Build Lottie from source to avoid precompiled xcframework Swift interface mismatch under CLT
         .package(url: "https://github.com/airbnb/lottie-ios", exact: "4.5.2"),
-        .package(url: "https://github.com/Ebullioscopic/AtollExtensionKit", revision: "e2d30afedbbcc259bec7eeb1bea0757e52f4ca01")
+        .package(url: "https://github.com/Ebullioscopic/AtollExtensionKit", revision: "23d843ef1b715bb0c2b6debca8399ab9cee306d3")
     ],
     targets: [
         // ZTAT-PATCH: Vendored KeyboardShortcuts 2.3.0 (MIT) with #Preview guarded for pure Apple CLT builds.

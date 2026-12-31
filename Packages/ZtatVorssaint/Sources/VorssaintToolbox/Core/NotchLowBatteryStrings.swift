@@ -12,7 +12,8 @@ struct NotchLowBatteryStrings {
 
     static func localized(_ language: AppLanguage) -> NotchLowBatteryStrings {
         switch language {
-        case .enUS:
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS:
             return .init(title: "Turn red when low", caption: "Shows the charge in red at or below this level while on battery.",
                          threshold: "Red level", early: "Turn amber first",
                          earlyCaption: "Shows the charge in amber at or below a higher level, as an early warning.",

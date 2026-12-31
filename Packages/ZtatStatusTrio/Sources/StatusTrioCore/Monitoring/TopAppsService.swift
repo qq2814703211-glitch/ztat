@@ -31,8 +31,9 @@ final class TopAppsObservable: ObservableObject {
     }
 }
 
-/// Owns the on-demand top-app sampling session. `top` is expensive, so the
-/// default cadence is 2 s for CPU/GPU/network and 6 s for memory.
+/// Owns the on-demand top-app sampling session. The full-table readers are
+/// costlier than the cumulative counters, so the default cadence is 2 s for
+/// CPU/GPU/network and 6 s for memory.
 @MainActor
 final class TopAppsService {
     let observable = TopAppsObservable()
@@ -42,7 +43,8 @@ final class TopAppsService {
     private let automaticScheduling: Bool
     private let sleepFor: @Sendable (Duration) async throws -> Void
     private let clock: @Sendable () -> UInt64
-    /// `top` costs far more than the syscall readers, so memory polls less often.
+    /// Memory resolves every process (ps plus one libproc pass per process), so
+    /// it polls less often even though one tick is only tens of milliseconds.
     private let intervalSeconds: @Sendable (TopAppMetric) -> Double
 
     private(set) var demand: TopAppMetric?
@@ -76,9 +78,30 @@ final class TopAppsService {
     /// full refresh interval.
     static let collectingRetryInterval: Double = 0.5
 
-    /// Per-metric default cadence for the top-app list. GPU is cheap to read
-    /// through IOKit and drives the high-usage ranking, so it refreshes at 1 s;
-    /// the syscall and top readers stay slower to keep the page low-power.
+    /// Lower bound, in seconds, on the list cadence, driven by the hardware
+    /// data refresh interval setting. The list never refreshes faster than
+    /// this, so raising the setting slows the list with it instead of letting
+    /// the fixed fast cadence outrun the panel. `0` disables the bound and
+    /// keeps the per-metric defaults.
+    var minimumIntervalSeconds: Double = 0 {
+        didSet {
+            guard minimumIntervalSeconds != oldValue else { return }
+            // Re-schedule immediately instead of waiting out the current sleep,
+            // so changing the setting on an open page takes effect now.
+            guard demand != nil, !inFlight, !isAsleep, !isStopped else { return }
+            loopTask?.cancel()
+            loopTask = nil
+            startLoopIfNeeded()
+        }
+    }
+
+    /// Per-metric minimum cadence for the top-app list. GPU is cheap to read
+    /// through IOKit and drives the high-usage ranking, so it can refresh at
+    /// 1 s; CPU uses `ps` at 2 s and network launches `nettop`, whose one-shot
+    /// sample already costs about 0.2 s and 40 ms of CPU, so both keep a 2 s
+    /// floor. The user's "高占用应用刷新频率" setting is applied as a floor on
+    /// top of these, so their default 4 s wins for CPU, GPU and network while
+    /// memory stays at its costlier 6 s.
     nonisolated static func defaultInterval(for metric: TopAppMetric) -> Double {
         switch metric {
         case .gpu: return 1
@@ -214,7 +237,12 @@ final class TopAppsService {
                 guard !Task.isCancelled else { return }
                 let now = self.clock()
                 let elapsed = now >= started ? now - started : 0
-                let interval = max(0.1, self.intervalSeconds(metric))
+                // Follow the hardware data refresh interval: a slow panel must
+                // not be outrun by the list's fixed fast cadence. The floor only
+                // slows the list; it never speeds it past its own metric floor
+                // (memory stays at its costlier 6 s when that is slower).
+                let base = self.intervalSeconds(metric)
+                let interval = max(0.1, max(base, self.minimumIntervalSeconds))
                 // A baseline-only frame retries quickly so the ranking appears
                 // in about half a second; steady-state keeps the metric cadence.
                 let target = self.lastSampleWasCollecting
@@ -322,7 +350,9 @@ final class TopAppsService {
             } else {
                 result.append(TopAppRow(id: old.id, name: old.name,
                                         applicationPath: old.applicationPath,
-                                        value: 0, upload: old.upload == nil ? nil : 0))
+                                        value: 0,
+                                        upload: old.upload == nil ? nil : 0,
+                                        secondaryValue: old.secondaryValue == nil ? nil : 0))
             }
         }
         for row in incoming where byID[row.id] != nil {

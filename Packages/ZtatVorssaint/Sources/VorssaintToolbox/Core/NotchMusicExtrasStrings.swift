@@ -56,7 +56,8 @@ struct NotchMusicExtrasStrings {
 extension FeatureStrings {
     static func notchMusicExtras(_ language: AppLanguage) -> NotchMusicExtrasStrings {
         switch language {
-        case .enUS: return NotchMusicExtrasStrings(
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS: return NotchMusicExtrasStrings(
             lyrics: "Lyrics",
             lyricsDescription: "Follow the lyrics of the current song in the Dynamic Island.",
             enableLyrics: "Show lyrics",

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// The "Bottom Indicator" leaf under **App Icon**.
@@ -13,42 +14,69 @@ import SwiftUI
 /// stay in the Audio category.
 struct AppIconBottomIndicatorView: View {
     @ObservedObject var store: SettingsStore
-    @ObservedObject var statusStore: SystemStatusStore
+    /// Resolves the icon being edited: the main icon's store context, or one
+    /// instance's context. Only the three layers come from here; previews,
+    /// status snapshots and shared appearance still read the store.
+    @ObservedObject var context: IconEditorContextBox
+    let statusStore: SystemStatusStore
     @Binding var previewIsDark: Bool
     @EnvironmentObject private var localization: Localization
+    /// Battery presence only; unrelated store publishes must not redraw this
+    /// leaf's whole control list.
+    @State private var hasBatterySlice: Bool?
+
+    /// The layered fields of the icon this page edits.
+    private var editor: any IconEditorContext { context.context }
 
     var body: some View {
         SettingsGroup(localization.string(.settingsBottomIndicatorTitle)) {
             sourcePicker
 
-            if store.bottomIndicatorSource == .metric {
+            if editor.bottomIndicatorSource == .metric {
                 // Style sits at the top of the metric section, then the metric
                 // picker, then the colour options mirrored from the top arc.
                 SettingsDivider()
                 stylePicker
                 SettingsDivider()
                 metricPicker
-                if let metric = store.bottomIndicatorMetric.hardwareMetric {
+                if let metric = editor.bottomIndicatorMetric.hardwareMetric {
                     metricColorRows(for: metric)
-                    SettingsDivider()
-                    HardwareMetricAdvancedRow(store: store, metric: metric)
+                    // The speed cap is shared appearance, not an instance
+                    // field. Other metrics keep their layered thresholds and
+                    // range, so only the shared row and its divider are
+                    // omitted here.
+                    if editor.showsSharedAppearanceControls || !metric.isSpeedMetric {
+                        SettingsDivider()
+                        HardwareMetricAdvancedRow(store: store, context: context, metric: metric)
+                            .settingsRowAnchor("appIcon.bottomAdvanced")
+                    }
                 } else {
                     SettingsDivider()
                     memoryPressureLegend
+                    // #398: the three pressure colours are editable here too, so
+                    // the footer is configurable even when the outer ring is not
+                    // the hardware monitor.
+                    SettingsDivider()
+                    MemoryPressureColorRows(store: store, context: context)
+                        .settingsRowAnchor("appIcon.memoryPressureColors")
                 }
             }
 
-            LocalIconPluginSlotPicker(slot: .footer, store: store)
+            LocalIconPluginSlotPicker(
+                slot: .footer,
+                store: store,
+                showsSharedAppearanceControls: editor.showsSharedAppearanceControls
+            )
 
-            if store.bottomIndicatorSource != .metric,
-               store.bottomIndicatorSource.showsStyleOptions {
+            if editor.bottomIndicatorSource != .metric,
+               editor.bottomIndicatorSource.showsStyleOptions {
                 // Follows the full-width picker (no leading icon column), so the
                 // divider aligns with the picker content edge.
                 SettingsDivider(inset: SettingsMetrics.rowPaddingH)
                 stylePicker
             }
 
-            if store.bottomIndicatorSource == .volume {
+            if editor.bottomIndicatorSource == .volume {
                 SettingsDivider()
                 SettingsRow(
                     "speaker.wave.2.fill",
@@ -56,14 +84,21 @@ struct AppIconBottomIndicatorView: View {
                     title: localization.string(.settingsBluetoothVolumeColor),
                     subtitle: localization.string(.settingsBluetoothVolumeColorDescription)
                 ) {
-                    BluetoothVolumeColorRow(store: store)
+                    BluetoothVolumeColorRow(context: context)
                 }
             }
 
-            if store.bottomIndicatorSource == .battery {
+            if editor.bottomIndicatorSource == .battery {
                 batteryColorOptions
             }
         }
+        .onReceive(statusStore.$snapshot.map { $0.battery.isPresent }.removeDuplicates()) {
+            hasBatterySlice = $0
+        }
+    }
+
+    private var hasBattery: Bool {
+        hasBatterySlice ?? statusStore.snapshot.battery.isPresent
     }
 
     /// The battery status-colour controls that the bottom battery shares with
@@ -71,6 +106,7 @@ struct AppIconBottomIndicatorView: View {
     /// source can be tuned without jumping to the ring page.
     @ViewBuilder
     private var batteryColorOptions: some View {
+        let monochromeCharging = editor.monochromeChargingRing ?? !effectiveHasBattery
         SettingsDivider()
         SettingsToggleRow(
             symbol: "circle.lefthalf.filled",
@@ -78,8 +114,8 @@ struct AppIconBottomIndicatorView: View {
             title: localization.string(.settingsBatteryMonochromeCharging),
             subtitle: localization.string(.settingsBatteryMonochromeChargingDescription),
             isOn: Binding(
-                get: { store.monochromeChargingRing ?? !effectiveHasBattery },
-                set: { store.monochromeChargingRing = $0 }
+                get: { monochromeCharging },
+                set: { editor.monochromeChargingRing = $0 }
             )
         )
 
@@ -89,12 +125,13 @@ struct AppIconBottomIndicatorView: View {
             tint: .orange,
             title: localization.string(.settingsBatteryStatusColors),
             subtitle: localization.string(.settingsBatteryStatusColorsDescription),
-            isOn: $store.usesBatteryStatusColors
+            isOn: context.binding(get: { $0.usesBatteryStatusColors },
+                                  write: { $0.usesBatteryStatusColors = $1 })
         )
 
-        BatteryStatusColorsView(store: store)
+        BatteryStatusColorsView(context: context, monochromeCharging: monochromeCharging)
 
-        if store.usesBatteryStatusColors {
+        if editor.usesBatteryStatusColors {
             SettingsDivider()
             SettingsRow(
                 "exclamationmark.triangle.fill",
@@ -105,17 +142,17 @@ struct AppIconBottomIndicatorView: View {
                 HStack(spacing: 8) {
                     Slider(
                         value: Binding(
-                            get: { store.batteryCriticalThreshold },
-                            set: { store.batteryCriticalThreshold = $0.rounded() }
+                            get: { editor.batteryCriticalThreshold },
+                            set: { editor.batteryCriticalThreshold = $0.rounded() }
                         ),
                         in: SettingsStore.batteryCriticalThresholdRange
                     )
                     .frame(width: 130)
                     .controlSize(.small)
                     .accessibilityLabel(localization.string(.settingsBatteryCriticalThreshold))
-                    .accessibilityValue("\(Int(store.batteryCriticalThreshold))%")
+                    .accessibilityValue("\(Int(editor.batteryCriticalThreshold))%")
 
-                    Text("\(Int(store.batteryCriticalThreshold))%")
+                    Text("\(Int(editor.batteryCriticalThreshold))%")
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .frame(width: 44, alignment: .trailing)
@@ -125,7 +162,7 @@ struct AppIconBottomIndicatorView: View {
     }
 
     private var effectiveHasBattery: Bool {
-        statusStore.snapshot.battery.isPresent && !store.isNoBatterySimulationActive
+        hasBattery && !store.isNoBatterySimulationActive
     }
 
     /// Graphic cards, matching the middle-icon source chooser. Each card uses a
@@ -135,7 +172,8 @@ struct AppIconBottomIndicatorView: View {
             descriptionText: localization.string(.settingsBottomIndicatorDescription),
             choicesAccessibilityLabel: localization.string(.settingsBottomIndicatorSource),
             accessibilityIdentifier: "appIcon.bottomIndicatorSource",
-            selection: $store.bottomIndicatorSource,
+            selection: context.binding(get: { $0.bottomIndicatorSource },
+                                       write: { $0.bottomIndicatorSource = $1 }),
             options: BottomIndicatorSource.allCases,
             caption: { source in
                 switch source {
@@ -149,11 +187,12 @@ struct AppIconBottomIndicatorView: View {
             preview: { source in
                 BottomIndicatorSourcePreview(
                     source: source,
-                    metric: store.bottomIndicatorMetric,
-                    baseColor: store.bottomIndicatorMetric.hardwareMetric.map { store.hardwareColor(for: $0) },
+                    metric: editor.bottomIndicatorMetric,
+                    baseColor: editor.bottomIndicatorMetric.hardwareMetric.map { store.hardwareColor(for: $0) },
                     bluetoothOptions: store.bluetoothVolumePreviewOptions,
-                    style: store.bottomIndicatorStyle(for: source),
+                    style: editor.bottomIndicatorStyle(for: source),
                     strokeScale: store.ringStrokeStyle.scale,
+                    shape: store.ringShape,
                     isDarkBackground: previewIsDark
                 )
             }
@@ -162,11 +201,12 @@ struct AppIconBottomIndicatorView: View {
 
     private var metricPicker: some View {
         SettingsGroupedMenuRow(
-            symbol: store.bottomIndicatorMetric.systemImage,
+            symbol: editor.bottomIndicatorMetric.systemImage,
             tint: .gray,
             title: localization.string(.settingsBottomIndicatorMetric),
             subtitle: localization.string(.settingsBottomIndicatorMetricDescription),
-            selection: $store.bottomIndicatorMetric,
+            selection: context.binding(get: { $0.bottomIndicatorMetric },
+                                       write: { $0.bottomIndicatorMetric = $1 }),
             groups: footerMetricGroups,
             label: { localization.string($0.titleKey) }
         )
@@ -200,7 +240,7 @@ struct AppIconBottomIndicatorView: View {
             title: localization.string(.settingsHardwareRingMonochrome),
             subtitle: localization.string(.settingsHardwareRingMonochromeDescription),
             isOn: Binding(
-                get: { store.hardwareRingConfiguration.color.monochrome },
+                get: { editor.hardwareRingConfiguration.color.monochrome },
                 set: { setColorMonochrome($0) }
             )
         )
@@ -211,12 +251,16 @@ struct AppIconBottomIndicatorView: View {
             title: localization.string(.settingsHardwareRingThresholdColors),
             subtitle: localization.string(.settingsHardwareRingThresholdColorsDescription),
             isOn: Binding(
-                get: { store.hardwareRingConfiguration.color.thresholdColors },
+                get: { editor.hardwareRingConfiguration.color.thresholdColors },
                 set: { setColorThresholdColors($0) }
             )
         )
-        .disabled(store.hardwareRingConfiguration.color.monochrome)
-        if !store.hardwareRingConfiguration.color.monochrome {
+        .disabled(editor.hardwareRingConfiguration.color.monochrome)
+        // The per-metric colour well writes the shared hardware palette, so an
+        // instance editor omits it instead of quietly changing the main icon's
+        // colours. The switches above are layered fields and stay.
+        if editor.showsSharedAppearanceControls,
+           !editor.hardwareRingConfiguration.color.monochrome {
             SettingsDivider()
             SettingsRow(
                 title: localization.string(metric.titleKey),
@@ -242,6 +286,7 @@ struct AppIconBottomIndicatorView: View {
                     .frame(width: 44, height: 22)
                 }
             )
+            .settingsRowAnchor("appIcon.bottomMetricColor")
         }
     }
 
@@ -263,7 +308,9 @@ struct AppIconBottomIndicatorView: View {
     private func pressureLabel(_ level: MemoryPressureLevel, title: LocalizationKey) -> some View {
         HStack(spacing: 4) {
             Circle()
-                .fill(MemoryPressureFooterMapper.color(for: level)
+                .fill(MemoryPressureFooterMapper.color(
+                    for: level,
+                    colors: editor.hardwareRingConfiguration.color)
                     .map { IconAppearanceColorConversion.color(from: $0) } ?? Color.secondary)
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
@@ -273,15 +320,15 @@ struct AppIconBottomIndicatorView: View {
     }
 
     private func setColorMonochrome(_ on: Bool) {
-        var configuration = store.hardwareRingConfiguration
+        var configuration = editor.hardwareRingConfiguration
         configuration.color.monochrome = on
-        store.hardwareRingConfiguration = configuration
+        editor.hardwareRingConfiguration = configuration
     }
 
     private func setColorThresholdColors(_ on: Bool) {
-        var configuration = store.hardwareRingConfiguration
+        var configuration = editor.hardwareRingConfiguration
         configuration.color.thresholdColors = on
-        store.hardwareRingConfiguration = configuration
+        editor.hardwareRingConfiguration = configuration
     }
     /// The shared four-dot / arc appearance chooser, kept from the old volume
     /// indicator so switching the source does not move or restyle this control.
@@ -292,13 +339,13 @@ struct AppIconBottomIndicatorView: View {
             title: localization.string(.settingsAudioIndicatorStyle),
             subtitle: localization.string(.settingsAudioIndicatorStyleDescription),
             selection: Binding(
-                get: { store.effectiveBottomIndicatorStyle },
+                get: { editor.effectiveBottomIndicatorStyle },
                 set: { newValue in
-                    switch store.bottomIndicatorSource {
-                    case .volume, .hidden: store.volumeDisplayStyle = newValue
-                    case .wifi: store.wifiBottomIndicatorStyle = newValue
-                    case .battery: store.batteryBottomIndicatorStyle = newValue
-                    case .metric: store.metricBottomIndicatorStyle = newValue
+                    switch editor.bottomIndicatorSource {
+                    case .volume, .hidden: editor.volumeDisplayStyle = newValue
+                    case .wifi: editor.wifiBottomIndicatorStyle = newValue
+                    case .battery: editor.batteryBottomIndicatorStyle = newValue
+                    case .metric: editor.metricBottomIndicatorStyle = newValue
                     }
                 }
             ),
@@ -313,8 +360,8 @@ struct AppIconBottomIndicatorView: View {
             preview: { style in
                 VolumeIndicatorPreview(
                     style: style,
-                    source: store.bottomIndicatorSource,
-                    sourceMetric: store.bottomIndicatorMetric,
+                    source: editor.bottomIndicatorSource,
+                    sourceMetric: editor.bottomIndicatorMetric,
                     isDarkBackground: previewIsDark,
                     store: store,
                     statusStore: statusStore
@@ -335,6 +382,7 @@ private struct BottomIndicatorSourcePreview: View {
     let bluetoothOptions: BluetoothAudioIconOptions
     let style: VolumeDisplayStyle
     let strokeScale: Double
+    let shape: IconRingShape
     let isDarkBackground: Bool
 
     var body: some View {
@@ -347,6 +395,7 @@ private struct BottomIndicatorSourcePreview: View {
                 bluetoothOptions: bluetoothOptions,
                 style: style,
                 strokeScale: strokeScale,
+                shape: shape,
                 isDarkBackground: isDarkBackground
             ) {
                 Image(nsImage: image)
@@ -397,12 +446,13 @@ private enum BottomIndicatorPreviewScene {
         bluetoothOptions: BluetoothAudioIconOptions,
         style: VolumeDisplayStyle,
         strokeScale: Double,
+        shape: IconRingShape = .circle,
         isDarkBackground: Bool
     ) -> NSImage? {
         if source == .metric {
             let scene = BottomIndicatorMetricPreview.scene(
                 metric: metric, style: style, strokeScale: strokeScale,
-                baseColor: baseColor)
+                baseColor: baseColor, shape: shape)
             return StatusIconPreviewCache.shared.image(
                 scene: scene,
                 size: 28,
@@ -414,7 +464,8 @@ private enum BottomIndicatorPreviewScene {
             battery: .standard,
             connection: .standard,
             volume: VolumeIconOptions(displayStyle: style, ringStrokeScale: strokeScale),
-            bluetooth: bluetoothOptions
+            bluetooth: bluetoothOptions,
+            iconShape: shape
         )
         let inputs = IconPresentationInputs(
             snapshot: snapshot,

@@ -11,6 +11,8 @@ struct StatusPopoverView: View {
     }
 
     @ObservedObject var panel: StatusPanelViewModel
+    /// Legacy charge limit for the battery details page; nil in previews/tests.
+    var legacyChargeLimit: LegacyChargeLimitController? = nil
     /// Observed so the Low Power Mode control appears the moment the helper is
     /// approved — reading `.isReady` off the shared manager without observing
     /// it left the control invisible until the popover was recreated.
@@ -145,6 +147,12 @@ struct StatusPopoverView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Direct instance opens have no summary behind them, so the shared header
+    /// closes the panel instead of navigating back.
+    private var detailBackAction: () -> Void {
+        panel.isInstanceDetailOnly ? dismissPanel : { panel.showSummaryPage() }
+    }
+
     @ViewBuilder
     private var pageContent: some View {
         switch panel.route {
@@ -153,7 +161,7 @@ struct StatusPopoverView: View {
             case .battery:
                 BatteryDetailsView(
                     state: panel.batteryDetails,
-                    onBack: { panel.showSummaryPage() },
+                    onBack: detailBackAction,
                     onOpenBatterySettings: openBatterySettings,
                     onOpenAppBatterySettings: openAppBatterySettings,
                     onCopyValue: { copyValue($0) },
@@ -166,13 +174,15 @@ struct StatusPopoverView: View {
                         && helper.isReady,
                     isConnectedToPower:
                         panel.store.popupSnapshot.battery.isConnectedToPower,
-                    chargeToFullNow: panel.chargeToFullNowPresentation,
-                    onChargeToFullNow: { panel.actions.requestChargeToFullNow() }
+                    chargeToFullNow: panel.displayedChargeToFullNowPresentation,
+                    onChargeToFullNow: { panel.actions.requestChargeToFullNow() },
+                    legacyChargeLimit: legacyChargeLimit,
+                    showsLegacyChargeFullButton: panel.showsLegacyChargeToFullButton
                 )
             case .wifi:
                 WiFiNetworkListView(
                     state: panel.wifiDetails,
-                    onBack: { panel.showSummaryPage() },
+                    onBack: detailBackAction,
                     onRequestNameAccess: requestWiFiNameAccess,
                     onOpenWiFiSettings: openWiFiSettings,
                     onOpenLocationSettings: openLocationSettings,
@@ -192,7 +202,7 @@ struct StatusPopoverView: View {
             case .ethernet:
                 EthernetLinkView(
                     state: panel.wiredDetails,
-                    onBack: { panel.showSummaryPage() },
+                    onBack: detailBackAction,
                     onOpenNetworkSettings: openNetworkSettings,
                     onOpenSharingSettings: openSharingSettings,
                     onCopyValue: { copyValue($0) }
@@ -200,21 +210,22 @@ struct StatusPopoverView: View {
             case .inputSource:
                 InputSourceListView(
                     state: panel.inputSource,
-                    onBack: { panel.showSummaryPage() },
+                    onBack: detailBackAction,
                     onSelect: { panel.actions.selectInputSource($0) },
                     onOpenKeyboardSettings: openKeyboardSettings
                 )
             case let .hardwareDetail(kind):
                 HardwareDetailView(kind: kind,
                                    hardware: panel.hardwareMonitor,
-                                   onBack: { panel.showSummaryPage() },
+                                   onBack: detailBackAction,
                                    metricColors: panel.hardwareMonitorMetricColors,
                                    diskRingColor: panel.hardwareDiskRingColor,
                                    topApps: panel.showsHardwareTopApps ? panel.topApps : nil,
                                    downloadCapMbps: panel.settings.hardwareDownloadCapMbps,
                                    uploadCapMbps: panel.settings.hardwareUploadCapMbps,
                                    networkChartFixedScale: panel.settings.hardwareNetworkChartFixedScale,
-                                   historyWindowSeconds: panel.settings.hardwareHistoryWindowSeconds)
+                                   historyWindowSeconds: panel.settings.hardwareHistoryWindowSeconds,
+                                   showsHeader: true)
                     // Key the detail page by its kind. The detail window is a
                     // long-lived host that only swaps `kind` when the user picks
                     // another metric card in alongside mode, so without a fresh
@@ -340,23 +351,38 @@ struct StatusPopoverView: View {
                 onOpenBatterySettings: openBatterySettings,
                 lowPowerMode: panel.store.lowPowerMode,
                 showsLowPowerToggle: panel.settings.controlsLowPowerMode
-                    && helper.isReady,
+                    && panel.settings.showsBatteryPowerModeButtons,
                 highPowerMode: panel.store.highPowerMode,
-                isConnectedToPower:
-                    panel.store.popupSnapshot.battery.isConnectedToPower,
-                chargeToFullNow: panel.summaryChargeToFullNowPresentation,
+                isConnectedToPower: panel.store.popupSnapshot.battery.isConnectedToPower,
+                chargeToFullNow: panel.displayedChargeToFullNowPresentation,
                 onChargeToFullNow: {
                     panel.actions.requestChargeToFullNow()
-                }
+                },
+                legacyChargeAction: legacyChargeLimit,
+                showsLegacyChargeFullButton: panel.showsLegacyChargeToFullButton
             )
         case .quickActions:
             if isEmbeddedInHub {
                 ZtatEmbeddedPowerGuardQuickActionsView()
-            } else {
+            }
+            // ZTAT-PATCH: Extra actions are opt-in. No competing sleep controls or defaults.
+            let actions = panel.settings.quickActionIDs.filter { !isEmbeddedInHub || QuickActionID.optionalOrder.contains($0) }
+            if !actions.isEmpty {
                 QuickActionsCardView(
                     control: panel.store.sleepControl,
-                    showsDisplay: panel.settings.showsKeepScreenButton,
-                    showsLid: panel.settings.showsLidSleepButton
+                    lowPowerMode: panel.store.lowPowerMode,
+                    highPowerMode: panel.store.highPowerMode,
+                    appearance: panel.store.appearance,
+                    nightShift: panel.store.nightShift,
+                    sessionActions: panel.store.sessionActions,
+                    actions: actions,
+                    columns: panel.settings.quickActionColumns,
+                    tileHeight: panel.settings.quickActionTileHeight,
+                    appearanceToggleKeepsAutomatic: panel.settings.appearanceToggleKeepsAutomatic,
+                    cleanKeyboardBlocksPointer: panel.settings.cleanKeyboardBlocksPointer,
+                    controlsLowPowerMode: panel.settings.controlsLowPowerMode,
+                    helperIsReady: helper.isReady,
+                    isConnectedToPower: panel.store.popupSnapshot.battery.isConnectedToPower
                 )
             }
         case .network:
@@ -407,7 +433,8 @@ struct StatusPopoverView: View {
                 scrollTargets: scrollTargets,
                 onOpenSoundSettings: openSoundSettings,
                 fillColor: levelSliderFillColor,
-                matchesBrightnessThickness: panel.panelLevelSliderMatchesBrightnessThickness
+                matchesBrightnessThickness: panel.panelLevelSliderMatchesBrightnessThickness,
+                onOutputRowHeightsChange: { panel.recordOutputRowHeights($0) }
             )
         case .brightness:
             BrightnessControlsView(
@@ -453,7 +480,9 @@ struct StatusPopoverView: View {
                                        gpuRingCenterContent: panel.gpuRingCenterContent,
                                        hardwareTemperatureMonitoringEnabled: panel.hardwareTemperatureMonitoringEnabled,
                                        hardwareRingSplitGapProgress: panel.hardwareRingSplitGapProgress,
-                                       summaryMetrics: panel.enabledHardwareSummaryMetrics)
+                                       summaryMetrics: panel.enabledHardwareSummaryMetrics,
+                                       speedUnitStyle: panel.hardwareSpeedUnitStyle,
+                                       temperatureUnitStyle: panel.hardwareTemperatureUnitStyle)
         }
     }
 

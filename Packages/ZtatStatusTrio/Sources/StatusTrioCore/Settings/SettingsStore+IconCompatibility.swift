@@ -20,7 +20,8 @@ extension SettingsStore {
     func derivedIconConfigurationFromSettings() -> IconConfigurationV1 {
         Self.iconConfiguration(
             from: StatusIconAppearance(settings: self),
-            inputSourceMarkerStyle: inputSourceMarkerStyle
+            inputSourceMarkerStyle: inputSourceMarkerStyle,
+            inputSourceCaseDisplay: inputSourceCaseDisplay
         )
     }
 
@@ -32,7 +33,8 @@ extension SettingsStore {
     /// leave the menu bar on a stale scene.
     static func iconConfiguration(
         from appearance: StatusIconAppearance,
-        inputSourceMarkerStyle: InputSourceMarkerStyle
+        inputSourceMarkerStyle: InputSourceMarkerStyle,
+        inputSourceCaseDisplay: InputSourceCaseDisplay
     ) -> IconConfigurationV1 {
         var configuration = IconConfigurationV1.classic
         let battery = appearance.batteryOptions
@@ -55,6 +57,16 @@ extension SettingsStore {
         case .bluetoothDevice:
             configuration.composition.center = SlotSelection(primary: .connectedBluetoothDevice, fallback: .network)
         case .network:
+            configuration.composition.center = SlotSelection(primary: .automaticLegacy, fallback: .network)
+        case .hardwareMetric:
+            // The hardware-monitor plugin draws this centre, so the binding is
+            // explicit rather than folded through the legacy scene.
+            configuration.composition.center = SlotSelection(primary: .hardwareMetric, fallback: .network)
+        case .customIcon:
+            // The custom glyph is runtime-only (its spec lives in the legacy
+            // options), so it shares the `.automaticLegacy` binding and the
+            // mapper reads the picked icon from there. A removed icon falls
+            // back to the network glyph.
             configuration.composition.center = SlotSelection(primary: .automaticLegacy, fallback: .network)
         }
 
@@ -146,6 +158,7 @@ extension SettingsStore {
         configuration.appearance.airPodsSingleArcColor =
             BluetoothIconColorConfiguration(appearance.airPodsSingleArcColor)
         configuration.appearance.inputSourceMarkerStyle = inputSourceMarkerStyle
+        configuration.appearance.inputSourceCaseDisplay = inputSourceCaseDisplay
         configuration.appearance.bluetoothSymbolScale = bluetooth.symbolScale
         // The palette applies `symbolScale / classic` as the centre factor over the
         // neutral legacy scale, so the absolute centre size is classic × wifi.
@@ -163,15 +176,12 @@ extension SettingsStore {
 
     /// Runtime-only options that have no V1 schema field.
     var iconRuntimePresentationOptions: IconPresentationRuntimeOptions {
-        IconPresentationRuntimeOptions(
-            connectionCenterSource: connectionIconOptions.centerSource,
-            prioritizesNetworkErrorsOverInputSource: connectionIconOptions.prioritizesNetworkErrors,
-            batteryFullThreshold: batteryIconOptions.fullThreshold,
-            bluetoothAudioIconChoice: bluetoothAudioIconOptions.iconChoice,
+        Self.iconRuntimePresentationOptions(
+            appearance: StatusIconAppearance(settings: self),
             bottomIndicatorSource: bottomIndicatorSource,
             bottomIndicatorMetric: bottomIndicatorMetric,
             bottomIndicatorStyle: effectiveBottomIndicatorStyle,
-            bluetoothVolumeColorRole: bluetoothVolumeColorRole
+            bluetoothVolumeColor: bluetoothVolumeColor
         )
     }
 
@@ -180,7 +190,8 @@ extension SettingsStore {
             battery: batteryIconOptions,
             connection: connectionIconOptions,
             volume: volumeIconOptions,
-            bluetooth: bluetoothAudioIconOptions
+            bluetooth: bluetoothAudioIconOptions,
+            iconShape: ringShape
         )
     }
 
@@ -312,10 +323,21 @@ extension SettingsStore {
             connectionCenterSource = .chargingStatus
         case .power:
             connectionCenterSource = .power
+        case .hardwareMetric:
+            connectionCenterSource = .hardwareMetric
         case .bluetoothAudioOutput, .pinnedBluetoothGlyph, .connectedBluetoothDevice:
             connectionCenterSource = .bluetoothDevice
-        case .network, .automaticLegacy, .none:
+        case .network, .none:
             connectionCenterSource = .network
+        case .automaticLegacy:
+            // `.automaticLegacy` is the binding used by both the network glyph
+            // and a user-picked custom glyph. Keep the custom source when one is
+            // already selected so an unrelated designer edit cannot silently
+            // replace the user's icon; the middle-icon picker remains the
+            // authority for leaving it.
+            if connectionCenterSource != .customIcon {
+                connectionCenterSource = .network
+            }
         }
         showsWiFiIconForEthernet = behaviors.networkCenter.showsWiFiIconForEthernet
         showsWiFiIconForHotspot = behaviors.networkCenter.showsWiFiIconForHotspot
@@ -329,6 +351,7 @@ extension SettingsStore {
         bluetoothSymbolScale = appearance.bluetoothSymbolScale
         bluetoothNetworkIconSymbolName = behaviors.bluetoothAudioCenter.networkIconSymbolOverride
         inputSourceMarkerStyle = appearance.inputSourceMarkerStyle
+        inputSourceCaseDisplay = appearance.inputSourceCaseDisplay
         volumeDisplayStyle = behaviors.systemVolumeFooter.displayStyle
         ringStrokeStyle = RingStrokeStyle.allCases.min {
             abs($0.scale - appearance.outerRing.strokeScale)
@@ -353,7 +376,9 @@ extension SettingsStore {
         let derived = IconSlotBindingsV1.migrated(
             from: Self.iconConfiguration(
                 from: appearance,
-                inputSourceMarkerStyle: inputSourceMarkerStyle),
+                inputSourceMarkerStyle: inputSourceMarkerStyle,
+                // Slot bindings only depend on composition, not on letter case.
+                inputSourceCaseDisplay: .follow),
             bottomIndicatorSource: bottomIndicatorSource
         )
         var result = iconSlotBindings
@@ -534,6 +559,8 @@ extension SettingsStore {
                 connectionCenterSource = .chargingStatus
             case .power:
                 connectionCenterSource = .power
+            case .hardwareMetric:
+                connectionCenterSource = .hardwareMetric
             case .none:
                 break
             }

@@ -163,7 +163,14 @@ internal class UsageReader: Reader<Battery_Usage> {
         self.usage.ACwatts = ACwatts
         
         let calculatedPower = self.usage.voltage * (Double(self.usage.current) / 1000)
-        self.usage.batteryPower = isARM ? (SMC.shared.getValue("PPBR") ?? calculatedPower) : calculatedPower
+        let isChargingOnARM = isARM && self.usage.isCharging
+        if isChargingOnARM, let power = batteryData?["BatteryPower"] as? NSNumber, power.int64Value > 0 {
+            self.usage.batteryPower = Double(power.int64Value) / 1000
+        } else if isChargingOnARM && self.usage.voltage > 0 && self.usage.current > 0 {
+            self.usage.batteryPower = calculatedPower
+        } else {
+            self.usage.batteryPower = isARM ? (SMC.shared.getValue("PPBR") ?? calculatedPower) : calculatedPower
+        }
         self.usage.adapterPower = SMC.shared.getValue("PDTR") ?? 0
         self.usage.adapterVoltage = 0
         if !self.usage.isBatteryPowered, let adapterDetails = self.getAdapterDetails() {
@@ -278,50 +285,22 @@ public class ProcessReader: Reader<[TopProcess]> {
             return
         }
         
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/top")
-        task.arguments = ["-o", "power", "-l", "2", "-n", "\(self.numberOfProcesses)", "-stats", "pid,command,power"]
-        
-        let outputPipe = Pipe()
-        defer {
-            outputPipe.fileHandleForReading.closeFile()
-        }
-        task.standardOutput = outputPipe
-        
-        do {
-            try task.run()
-        } catch let err {
-            error("error read ps: \(err.localizedDescription)", log: self.log)
-            return
-        }
-        
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        if outputData.isEmpty {
-            return
-        }
-        
-        let output = String(data: outputData.advanced(by: outputData.count/2), encoding: .utf8)
-        guard let output, !output.isEmpty else { return }
+        guard let output = processList(path: "/usr/bin/top", arguments: ["-o", "power", "-l", "2", "-n", "\(self.numberOfProcesses)", "-stats", "pid,command,power"]) else { return }
+        guard let header = output.range(of: "\nPID ", options: .backwards) else { return }
         
         var processes: [TopProcess] = []
-        output.enumerateLines { (line, _) in
-            if line.matches("^\\d+ *[^(\\d)]*\\d+\\.*\\d* *$") {
-                let str = line.trimmingCharacters(in: .whitespaces)
-                let pidFind = str.findAndCrop(pattern: "^\\d+")
-                let usageFind = pidFind.remain.findAndCrop(pattern: " +[0-9]+.*[0-9]*$")
-                let command = usageFind.remain.trimmingCharacters(in: .whitespaces)
-                let pid = Int(pidFind.cropped) ?? 0
-                guard let usage = Double(usageFind.cropped.filter("01234567890.".contains)) else {
-                    return
-                }
-                
-                var name: String = command
-                if let app = NSRunningApplication(processIdentifier: pid_t(pid)), let n = app.localizedName {
-                    name = n
-                }
-                
-                processes.append(TopProcess(pid: pid, name: name, usage: usage))
+        String(output[header.upperBound...]).enumerateLines { (line, _) in
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 3, let first = fields.first, let last = fields.last,
+                  let pid = pid_t(first), pid >= 0,
+                  let usage = Double(last), usage.isFinite, usage >= 0 else { return }
+
+            var name = line[first.endIndex..<last.startIndex].trimmingCharacters(in: .whitespaces)
+            if let app = NSRunningApplication(processIdentifier: pid), let n = app.localizedName {
+                name = n
             }
+
+            processes.append(TopProcess(pid: Int(pid), name: name, usage: usage))
         }
         
         self.callback(processes.suffix(self.numberOfProcesses).sorted(by: { $0.usage > $1.usage }))

@@ -41,6 +41,10 @@ public struct GPU_Info: Codable {
     public var memory: Double? = nil
     public var memoryLimit: Double? = nil
     
+    var historyID: String {
+        self.id.isEmpty ? "\(self.IOClass):\(self.model)" : self.id
+    }
+
     init(id: String, type: GPU_type, IOClass: String, model: String, utilization: Double? = nil, render: Double? = nil, tiler: Double? = nil) {
         self.id = id
         self.type = type
@@ -60,7 +64,7 @@ public struct GPU_Info: Codable {
     }
 }
 
-public class GPUs: Codable, RemoteType {
+public class GPUs: Codable, RemoteType, HistoryValues {
     private var queue: DispatchQueue = DispatchQueue(label: "dev.ztat.stats.GPU.SynchronizedArray")
     
     private var _list: [GPU_Info] = []
@@ -89,6 +93,18 @@ public class GPUs: Codable, RemoteType {
         return self.list.filter{ $0.state && $0.utilization != nil }.sorted{ $0.utilization ?? 0 > $1.utilization ?? 0 }
     }
     
+    public var historyValues: [String: Double] {
+        var values: [String: Double] = [:]
+        for gpu in self.active() {
+            let id = gpu.historyID
+            values["\(id).utilization"] = gpu.utilization
+            values["\(id).ane"] = gpu.aneUtilization
+            values["\(id).memory"] = gpu.memory
+            values["\(id).fps"] = gpu.fps.map { $0/100 }
+        }
+        return values
+    }
+
     public func remote() -> String? {
         let list = self.list
         var string = "\(list.count)"
@@ -143,7 +159,7 @@ public class GPU: Module {
         )
         guard self.available else { return }
         
-        self.infoReader = InfoReader(.GPU) { [weak self] value in
+        self.infoReader = InfoReader(.GPU, history: true) { [weak self] value in
             self?.infoCallback(value)
         }
         #if arch(arm64)

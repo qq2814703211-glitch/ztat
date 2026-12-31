@@ -191,3 +191,9 @@
 "• Bug fixes" = "• Fehlerbehebungen";
 "• Improved performance" = "• Verbesserte Leistung";
 "• New feature 1" = "• Neue Funktion 1";
+"Choose animation to display when ztat is idle. Tap to select, hold to delete custom animations." = "Wählen Sie die Animation aus, die angezeigt werden soll, wenn ztat im Leerlauf ist. Tippen Sie zum Auswählen und halten Sie zum Löschen benutzerdefinierter Animationen gedrückt.";
+"Media source" = "Medium Quelle";
+"Camera status" = "Kamera Status";
+"Notch height" = "Größe der Notch";
+"Battery information" = "Batterie Informationen";
+"Custom visualizers (Lottie)" = "Eigene Audiovisualisierung (via Lottie)";
