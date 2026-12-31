@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+import Testing
+import ZtatCore
+@testable import ZtatPowerGuard
+
+@MainActor
+private final class ClamshellRig {
+    struct Write: Equatable {
+        var enabled: Bool
+        var allowPrompt: Bool
+    }
+
+    private let suite = "PowerGuardClamshellTests.\(UUID())"
+    private lazy var defaults = UserDefaults(suiteName: suite)!
+    let display = PowerGuardTestDisplay()
+    var observed = PowerGuardTelemetry()
+    var writes: [Write] = []
+    var holdNextEnable = false
+    var pendingEnable: CheckedContinuation<Void, Never>?
+    var ownsSleepDisable = false
+    var rejectEnable = false
+    var rejectClear = false
+    var kernelUnknownAfterEnable = false
+    var quitClears = 0
+    var enforcedSleeps = 0
+    var activeAssertions = Set<UInt32>()
+
+    lazy var coordinator: PowerGuardCoordinator = {
+        var system = PowerGuardSystem(display: display, snapshot: { [unowned self] _ in observed },
+                                      isSessionLocked: { false })
+        system.createIdleAssertion = { [unowned self] display in
+            let id: UInt32 = display ? 2 : 1
+            activeAssertions.insert(id)
+            return id
+        }
+        system.releaseIdleAssertion = { [unowned self] id in _ = activeAssertions.remove(id) }
+        system.ownsSleepDisable = { [unowned self] in ownsSleepDisable }
+        system.writeSleepDisabled = { [unowned self] enabled, allowPrompt in
+            writes.append(Write(enabled: enabled, allowPrompt: allowPrompt))
+            if enabled && holdNextEnable {
+                holdNextEnable = false
+                await withCheckedContinuation { pendingEnable = $0 }
+            }
+            if enabled && rejectEnable { return (false, "authorization denied") }
+            if !enabled && rejectClear { return (false, "authorization denied") }
+            ownsSleepDisable = enabled
+            if enabled && kernelUnknownAfterEnable {
+                observed.observedSleepDisabled = nil
+            } else {
+                observed.sleepDisabledKernel = enabled
+            }
+            return (true, nil)
+        }
+        system.stopClamshellWrites = { [unowned self] restore in
+            if restore {
+                quitClears += 1
+                ownsSleepDisable = false
+                observed.sleepDisabledKernel = false
+            }
+            return (true, nil)
+        }
+        system.enforceLidSleepIfClosed = { [unowned self] in enforcedSleeps += 1 }
+        return PowerGuardCoordinator(system: system, defaults: defaults)
+    }()
+
+    func cleanup() {
+        finishPendingEnable()
+        coordinator.stopForTermination()
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func finishPendingEnable() {
+        pendingEnable?.resume()
+        pendingEnable = nil
+    }
+
+    func waitUntil(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition() && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return condition()
+    }
+
+    func setLid(closed: Bool, onAC: Bool) {
+        observed.lidClosed = closed
+        observed.displayAsleep = closed
+        observed.isOnACPower = onAC
+        observed.batteryPercentage = 80
+        coordinator.handleHardwareEvent()
+    }
+}
+
+@Suite("PowerGuard clamshell session")
+struct PowerGuardClamshellTests {
+    @Test @MainActor
+    func remoteReadyRepairsLossAcrossTwoCloseAndPowerCycles() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        coordinator.enableRemoteReadyMode(duration: .oneHour)
+        try #require(await rig.waitUntil { !coordinator.isBusy })
+        try #require(coordinator.currentSnapshot.isClamshellLocked)
+        let originalDeadline = coordinator.expirationDate
+        rig.setLid(closed: true, onAC: true)
+        #expect(rig.writes.count == 1, "A still effective clamshell lock does not require another write")
+        rig.setLid(closed: false, onAC: true)
+
+        rig.observed.sleepDisabledKernel = false
+        rig.setLid(closed: true, onAC: false)
+        #expect(!coordinator.currentSnapshot.isClamshellLocked, "Idle assertions are not proof of lid protection")
+        #expect(coordinator.currentSnapshot.isIdleKeepAwakeActive)
+        try #require(await rig.waitUntil { coordinator.currentSnapshot.isClamshellLocked })
+        #expect(!coordinator.currentSnapshot.isOnACPower)
+        #expect(coordinator.expirationDate == originalDeadline)
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true), .init(enabled: true, allowPrompt: false)])
+
+        rig.setLid(closed: false, onAC: false)
+        rig.observed.sleepDisabledKernel = false
+        rig.setLid(closed: true, onAC: true)
+        try #require(await rig.waitUntil { coordinator.currentSnapshot.isClamshellLocked })
+        #expect(coordinator.currentSnapshot.isOnACPower)
+        #expect(rig.writes.count == 3)
+        #expect(rig.writes.last == .init(enabled: true, allowPrompt: false))
+        #expect(rig.display.userActivityCount == 0)
+    }
+
+    @Test @MainActor
+    func exitZeroWithoutKernelConfirmationIsNotProtection() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        rig.observed.sleepDisabledKernel = false
+        rig.kernelUnknownAfterEnable = true
+        coordinator.toggleRemoteReadyMode()
+        try #require(await rig.waitUntil { !coordinator.isBusy })
+        #expect(coordinator.currentSnapshot.clamshellProtection == .unavailable)
+        #expect(coordinator.telemetry.observedSleepDisabled == nil)
+        #expect(!coordinator.currentSnapshot.isClamshellLocked)
+        #expect(coordinator.currentSnapshot.isIdleKeepAwakeActive)
+        #expect(coordinator.logs.first?.isWarning == true)
+        rig.setLid(closed: true, onAC: false)
+        #expect(rig.writes.count == 1)
+    }
+
+    @Test @MainActor
+    func denialOnRepairIsVisibleAndNotRetriedOnRepeatedSamples() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        coordinator.toggleClamshellLock()
+        try #require(await rig.waitUntil { !coordinator.isBusy && coordinator.isClamshellLocked })
+        rig.observed.sleepDisabledKernel = false
+        rig.rejectEnable = true
+        rig.setLid(closed: true, onAC: false)
+        try #require(await rig.waitUntil { !coordinator.isBusy && rig.writes.count >= 2 })
+        #expect(coordinator.currentSnapshot.clamshellProtection == .unavailable)
+        #expect(!coordinator.currentSnapshot.isActive)
+        #expect(coordinator.hasGuardSession)
+        #expect(coordinator.logs.first?.isWarning == true)
+        for _ in 0..<5 { coordinator.handleHardwareEvent() }
+        #expect(!coordinator.isBusy)
+        #expect(rig.writes.count == 2)
+        #expect(rig.writes.last?.allowPrompt == false)
+        rig.rejectEnable = false
+        rig.setLid(closed: false, onAC: true)
+        try #require(await rig.waitUntil { coordinator.currentSnapshot.clamshellProtection == .protected })
+        #expect(rig.writes.count == 3)
+    }
+
+    @Test @MainActor
+    func disableWhileEnableInFlightWinsAndDoesNotRearm() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        rig.observed.sleepDisabledKernel = false
+        rig.holdNextEnable = true
+        coordinator.enableRemoteReadyMode(duration: .oneHour)
+        try #require(await rig.waitUntil { rig.pendingEnable != nil })
+        rig.setLid(closed: true, onAC: true)
+        coordinator.disableAll()
+        #expect(!coordinator.hasGuardSession)
+        #expect(rig.activeAssertions.isEmpty)
+        rig.finishPendingEnable()
+        try #require(await rig.waitUntil { rig.writes.count == 2 && !coordinator.isBusy })
+        #expect(rig.writes.map(\.enabled) == [true, false])
+        #expect(rig.enforcedSleeps == 1)
+        #expect(!coordinator.currentSnapshot.isClamshellLocked)
+        #expect(rig.observed.observedSleepDisabled == false)
+        rig.setLid(closed: false, onAC: true)
+        rig.setLid(closed: true, onAC: false)
+        #expect(rig.writes.count == 2)
+        #expect(coordinator.expirationDate == nil)
+    }
+
+    @Test @MainActor
+    func lowBatteryClearsBeforeAnyRepairAndStaysOffAfterPowerReturns() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        coordinator.enableRemoteReadyMode(duration: .oneHour)
+        try #require(await rig.waitUntil { coordinator.isClamshellLocked })
+        rig.setLid(closed: true, onAC: true)
+        rig.observed.isOnACPower = false
+        rig.observed.batteryPercentage = coordinator.lowBatteryThreshold
+        coordinator.handleHardwareEvent()
+        try #require(await rig.waitUntil { !coordinator.isBusy && !coordinator.isClamshellLocked })
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true), .init(enabled: false, allowPrompt: false)])
+        #expect(rig.display.blackoutRestores == 1)
+        #expect(rig.activeAssertions.isEmpty)
+        #expect(!coordinator.hasGuardSession)
+        rig.setLid(closed: false, onAC: true)
+        #expect(rig.writes.count == 2)
+    }
+
+    @Test @MainActor
+    func expiryAlsoClearsLidOnlySessionWhenIdleWasTurnedOff() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        coordinator.enableRemoteReadyMode(duration: .oneHour)
+        try #require(await rig.waitUntil { coordinator.isClamshellLocked })
+        coordinator.toggleIdleKeepAwake()
+        let deadline = try #require(coordinator.expirationDate)
+        coordinator.extendSession(by: -deadline.timeIntervalSinceNow - 1)
+        try #require(await rig.waitUntil { rig.writes.count == 2 && !coordinator.isBusy })
+        #expect(rig.writes.last == .init(enabled: false, allowPrompt: false))
+        #expect(!coordinator.hasGuardSession)
+        #expect(rig.activeAssertions.isEmpty)
+    }
+
+    @Test @MainActor
+    func sleepDefersRepairAndWakeChecksKernelAgain() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        coordinator.enableRemoteReadyMode(duration: .oneHour)
+        try #require(await rig.waitUntil { coordinator.isClamshellLocked })
+        coordinator.handleSystemWillSleep()
+        rig.observed.sleepDisabledKernel = false
+        rig.setLid(closed: true, onAC: false)
+        #expect(!coordinator.isBusy)
+        #expect(rig.writes.count == 1)
+        #expect(!coordinator.isClamshellLocked)
+        coordinator.handleSystemDidWake()
+        try #require(await rig.waitUntil { coordinator.currentSnapshot.clamshellProtection == .protected })
+        #expect(rig.writes.last == .init(enabled: true, allowPrompt: false))
+    }
+
+    @Test @MainActor
+    func quitRestoresOnceAndIgnoresQueuedNotifications() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        coordinator.enableRemoteReadyMode(duration: .oneHour)
+        try #require(await rig.waitUntil { coordinator.isClamshellLocked })
+        rig.setLid(closed: true, onAC: true)
+        coordinator.stopForTermination()
+        coordinator.stopForTermination()
+        coordinator.handleSystemDidWake()
+        rig.setLid(closed: true, onAC: false)
+        #expect(rig.writes.count == 1)
+        #expect(rig.quitClears == 1)
+        #expect(rig.display.blackoutRestores == 1)
+        #expect(rig.activeAssertions.isEmpty)
+        #expect(!coordinator.currentSnapshot.isClamshellLocked)
+        #expect(!coordinator.hasGuardSession)
+        #expect(rig.observed.observedSleepDisabled == false)
+    }
+
+    @Test @MainActor
+    func failedOffShowsObservedKernelAndCanBeRetriedManually() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        coordinator.enableRemoteReadyMode()
+        try #require(await rig.waitUntil { coordinator.isClamshellLocked })
+        rig.rejectClear = true
+        coordinator.disableAll()
+        try #require(await rig.waitUntil { !coordinator.isBusy && coordinator.needsManualSleepRecovery })
+        #expect(coordinator.currentSnapshot.isClamshellLocked)
+        #expect(!coordinator.currentSnapshot.isIdleKeepAwakeActive)
+        #expect(rig.enforcedSleeps == 0)
+        rig.rejectClear = false
+        coordinator.disableAll()
+        try #require(await rig.waitUntil { !coordinator.isBusy && !coordinator.isClamshellLocked })
+        #expect(!coordinator.needsManualSleepRecovery)
+        #expect(rig.writes.map(\.enabled) == [true, false, false])
+    }
+
+    @Test @MainActor
+    func explicitExternalStopDoesNotGetUndoneByLidEvents() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        coordinator.toggleClamshellLock()
+        try #require(await rig.waitUntil { coordinator.isClamshellLocked })
+        rig.ownsSleepDisable = false
+        rig.observed.sleepDisabledKernel = false
+        rig.setLid(closed: true, onAC: false)
+        #expect(!coordinator.hasGuardSession)
+        #expect(rig.writes.count == 1)
+    }
+}

@@ -8,7 +8,7 @@ import IOKit.pwr_mgt
 import ZtatCore
 
 /// Authoritative @MainActor coordinator for ztat's unified Keep-Awake, Clamshell Lock,
-/// Physical 0% Blackout, Framebuffer Wake Guard, Low-Battery Protection, and Diagnostics.
+/// Physical 0% Blackout, Low-Battery Protection, and Diagnostics.
 @MainActor
 public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardControlling {
     public static let shared = PowerGuardCoordinator()
@@ -17,7 +17,10 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     @Published public private(set) var isIdleKeepAwakeActive: Bool = false
     @Published public private(set) var isClamshellLocked: Bool = false
     @Published public private(set) var isBlackoutActive: Bool = false
-    @Published public private(set) var isBusy: Bool = false
+    public var isBusy: Bool { clamshellWrite != nil || isUpdatingSudoers }
+    @Published private var isUpdatingSudoers = false
+    @Published private var clamshellWrite: ClamshellWrite?
+    @Published private var wantsClamshellLock = false
     @Published public private(set) var expirationDate: Date? = nil
     @Published public private(set) var telemetry = PowerGuardTelemetry()
     @Published public private(set) var logs: [PowerGuardLogEntry] = []
@@ -57,6 +60,14 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         isIdleKeepAwakeActive || isClamshellLocked || isBlackoutActive
     }
 
+    public var hasGuardSession: Bool { isAnyGuardActive || wantsClamshellLock }
+
+    public var clamshellProtection: ZtatClamshellProtection {
+        if isClamshellLocked { return .protected }
+        if wantsClamshellLock { return clamshellWrite?.enabled == true ? .checking : .unavailable }
+        return telemetry.observedSleepDisabled == nil ? .unknown : .off
+    }
+
     // MARK: - Private Engine State
     private let system: PowerGuardSystem
     private let defaults: UserDefaults
@@ -74,6 +85,19 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     private var isPanelVisible = false
     private var started = false
     private var didAutoDimForLid = false
+    private var terminating = false
+    private var systemSleeping = false
+    private var verifiedClamshellSession = false
+    private var attemptedRepair = false
+    private var pendingClamshellWrite: ClamshellWrite?
+    private var postHardwareCheck: Task<Void, Never>?
+
+    private struct ClamshellWrite: Equatable {
+        let enabled: Bool
+        let allowPrompt: Bool
+        var enforceLidSleep = false
+        var repair = false
+    }
 
     private static var hotKeyHandlerRef: EventHandlerRef?
 
@@ -95,7 +119,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     // MARK: - Lifecycle
 
     public func start() {
-        guard !started else { return }
+        guard !started, !terminating else { return }
         started = true
         ZtatPowerGuardRegistry.shared.register(self)
 
@@ -127,7 +151,14 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     }
 
     public func stopForTermination() {
-        HardwarePowerProbe.shared.stopObserving()
+        guard !terminating else { return }
+        terminating = true
+        let explicitStopPending = pendingClamshellWrite?.enabled == false || clamshellWrite?.enabled == false
+        let restoreClamshell = explicitStopPending || (restoreSleepOnQuit && (clamshellWrite?.enabled == true
+            || needsManualSleepRecovery || system.ownsSleepDisable()))
+        cancelClamshellIntent()
+        toastDismissTask?.cancel()
+        if started { HardwarePowerProbe.shared.stopObserving() }
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
         }
@@ -140,8 +171,9 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             DistributedNotificationCenter.default().removeObserver(obs)
         }
         sessionObservers.removeAll()
-        expirationTimer?.invalidate()
+        scheduleExpiration(nil)
         visibleTelemetryTimer?.invalidate()
+        visibleTelemetryTimer = nil
         removeBlackoutRecoveryHooks()
 
         if isBlackoutActive || didAutoDimForLid {
@@ -151,15 +183,22 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         }
         releaseIdleAssertions()
 
-        if restoreSleepOnQuit && (isClamshellLocked || defaults.bool(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)) {
-            if ClamshellSudoEngine.shared.probeClamshellSudoSync() {
-                _ = ClamshellSudoEngine.shared.setSleepDisabledSync(false)
+        let cleanup = system.stopClamshellWrites(restoreClamshell)
+        clamshellWrite = nil
+        let observed = system.snapshot(telemetry.isPasswordlessSudoReady).observedSleepDisabled
+        telemetry.observedSleepDisabled = observed
+        isClamshellLocked = observed == true
+        if restoreClamshell {
+            needsManualSleepRecovery = observed != false || !cleanup.success
+            if needsManualSleepRecovery {
+                let detail = cleanup.error ?? "pmset did not confirm restoration"
+                ZtatLog.powerGuard.error("Clamshell cleanup at quit failed: \(detail, privacy: .public)")
             }
         }
     }
 
     public func setPanelVisible(_ visible: Bool) {
-        guard isPanelVisible != visible else { return }
+        guard !terminating, isPanelVisible != visible else { return }
         isPanelVisible = visible
         visibleTelemetryTimer?.invalidate()
         visibleTelemetryTimer = nil
@@ -195,14 +234,22 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     public var currentSnapshot: ZtatPowerGuardSnapshot {
         let remaining: TimeInterval? = expirationDate.map { max(0, $0.timeIntervalSinceNow) }
         let label: String
-        if isBlackoutActive {
+        if needsManualSleepRecovery {
+            label = ZtatL10n.tr("合盖休眠未恢复", "Restore clamshell sleep")
+        } else if clamshellProtection == .unavailable {
+            label = isIdleKeepAwakeActive
+                ? ZtatL10n.tr("仅空闲保活 · 合盖未确认", "Idle only · lid unconfirmed")
+                : ZtatL10n.tr("合盖保护未确认", "Clamshell protection unconfirmed")
+        } else if clamshellProtection == .checking {
+            label = ZtatL10n.tr("正在确认合盖保护", "Checking clamshell protection")
+        } else if isBlackoutActive {
             label = ZtatL10n.tr("熄屏挂机 0%", "Blackout 0%")
         } else if isClamshellLocked && isIdleKeepAwakeActive {
             label = ZtatL10n.tr("合盖+关屏不休眠", "Remote-Ready")
         } else if isClamshellLocked {
             label = ZtatL10n.tr("合盖不休眠", "Clamshell Lock")
         } else if isIdleKeepAwakeActive {
-            label = ZtatL10n.tr("防休眠保活中", "Keep Awake")
+            label = ZtatL10n.tr("仅防空闲休眠", "Idle keep-awake only")
         } else {
             label = ZtatL10n.tr("系统默认休眠", "Default Sleep")
         }
@@ -222,7 +269,8 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             isLowPowerMode: telemetry.isLowPowerMode,
             isHighPowerMode: telemetry.isHighPowerMode,
             supportsHighPowerMode: telemetry.supportsHighPowerMode,
-            isPasswordlessSudoReady: telemetry.isPasswordlessSudoReady
+            isPasswordlessSudoReady: telemetry.isPasswordlessSudoReady,
+            clamshellProtection: clamshellProtection
         )
     }
 
@@ -320,7 +368,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     }
 
     public func toggleRemoteReadyMode() {
-        if isAnyGuardActive {
+        if hasGuardSession {
             disableAll()
         } else {
             enableRemoteReadyMode(duration: selectedDuration)
@@ -346,6 +394,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     // MARK: - Primary User Actions
 
     public func enableRemoteReadyMode(duration: PowerGuardDuration? = nil) {
+        guard !terminating else { return }
         let chosen = duration ?? selectedDuration
         selectedDuration = chosen
         let exp: Date? = chosen == .infinite ? nil : Date().addingTimeInterval(chosen.rawValue)
@@ -353,7 +402,12 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         setClamshellLock(true)
     }
 
-    public func disableAll() {
+    public func disableAll() { disableAll(allowPrompt: true) }
+
+    private func disableAll(allowPrompt: Bool) {
+        guard !terminating else { return }
+        let hadClamshellSession = wantsClamshellLock
+        cancelClamshellIntent()
         expirationTimer?.invalidate()
         expirationTimer = nil
         expirationDate = nil
@@ -365,23 +419,24 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             removeBlackoutRecoveryHooks()
         }
         releaseIdleAssertions()
-        reconcileDisplayAssertion()
+        refreshTelemetry(reconcileSession: false)
 
-        if isClamshellLocked || telemetry.sleepDisabledKernel {
-            setClamshellLock(false, enforceLidSleepAfter: true)
-        } else {
-            refreshTelemetry()
-            publishSnapshot()
-            showToast(ZtatL10n.tr("已恢复系统默认休眠策略", "Restored default macOS sleep policy"))
+        if clamshellWrite?.enabled == true || isClamshellLocked || needsManualSleepRecovery
+            || system.ownsSleepDisable()
+            || (hadClamshellSession && telemetry.observedSleepDisabled == nil) {
+            requestClamshellWrite(ClamshellWrite(enabled: false, allowPrompt: allowPrompt, enforceLidSleep: true))
+        } else if allowPrompt {
+            showToast(telemetry.observedSleepDisabled == false
+                ? ZtatL10n.tr("已恢复系统默认休眠策略", "Restored default macOS sleep policy")
+                : ZtatL10n.tr("空闲保活已结束；无法确认合盖状态", "Idle hold stopped; clamshell state unknown"))
         }
     }
 
     public func toggleIdleKeepAwake() {
+        guard !terminating else { return }
         if isIdleKeepAwakeActive {
             releaseIdleAssertions()
-            expirationTimer?.invalidate()
-            expirationTimer = nil
-            expirationDate = nil
+            if !wantsClamshellLock { scheduleExpiration(nil) }
             reconcileDisplayAssertion()
             appendLog(ZtatL10n.tr("已关闭空闲防休眠断言", "Disabled idle sleep assertions"))
             publishSnapshot()
@@ -392,46 +447,84 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     }
 
     public func toggleClamshellLock() {
+        guard !isBusy else { return }
         setClamshellLock(!isClamshellLocked)
     }
 
     public func setClamshellLock(_ enabled: Bool, enforceLidSleepAfter: Bool = false) {
-        guard !isBusy else { return }
-        isBusy = true
+        guard !terminating else { return }
+        if enabled {
+            refreshTelemetry(reconcileSession: false)
+            guard !cutOffGuardIfNeeded() else { return }
+            wantsClamshellLock = true
+            attemptedRepair = false
+        } else {
+            cancelClamshellIntent()
+        }
+        requestClamshellWrite(.init(enabled: enabled, allowPrompt: true, enforceLidSleep: enforceLidSleepAfter))
+    }
+
+    private func cancelClamshellIntent() {
+        wantsClamshellLock = false
+        verifiedClamshellSession = false
+        attemptedRepair = false
+        // Off must supersede a pending on, even if neither write has changed the kernel yet.
+        pendingClamshellWrite = nil
+        postHardwareCheck?.cancel()
+        postHardwareCheck = nil
+    }
+
+    private func requestClamshellWrite(_ request: ClamshellWrite) {
+        if let inFlight = clamshellWrite {
+            pendingClamshellWrite = inFlight == request ? nil : request
+            publishSnapshot()
+            return
+        }
+        clamshellWrite = request
+        publishSnapshot()
+        let write = system.writeSleepDisabled
         Task { [weak self] in
-            let res = await ClamshellSudoEngine.shared.setSleepDisabled(enabled)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isBusy = false
-                if res.success {
-                    self.isClamshellLocked = enabled
-                    self.needsManualSleepRecovery = false
-                    self.reconcileDisplayAssertion()
-                    self.appendLog(
-                        enabled
-                            ? ZtatL10n.tr("已锁定合盖不休眠 (pmset disablesleep 1)", "Clamshell lock enabled (pmset disablesleep 1)")
-                            : ZtatL10n.tr("已解除合盖不休眠 (pmset disablesleep 0)", "Clamshell lock disabled (pmset disablesleep 0)")
-                    )
-                    self.showToast(
-                        enabled
-                            ? ZtatL10n.tr("合盖+关屏不休眠已开启", "Clamshell Keep-Awake enabled")
-                            : ZtatL10n.tr("已解除合盖不休眠锁", "Clamshell lock disabled")
-                    )
-                    if !enabled && enforceLidSleepAfter {
-                        HardwarePowerProbe.shared.enforceLidSleepIfClosed()
-                    }
-                } else {
-                    let msg = res.error ?? "unknown error"
-                    self.appendLog(ZtatL10n.tr("切换合盖不休眠失败：\(msg)", "Failed to switch clamshell lock: \(msg)"), isWarning: true)
-                    self.showToast(ZtatL10n.tr("操作取消或权限不足", "Cancelled or insufficient privileges"))
-                }
-                self.refreshTelemetry()
-                self.publishSnapshot()
-            }
+            guard self?.terminating == false else { return }
+            let result = await write(request.enabled, request.allowPrompt)
+            self?.finishClamshellWrite(request, result: result)
         }
     }
 
+    private func finishClamshellWrite(_ request: ClamshellWrite, result: (success: Bool, error: String?)) {
+        guard !terminating else { return }
+        refreshTelemetry(reconcileSession: false)
+        clamshellWrite = nil
+        if let next = pendingClamshellWrite {
+            pendingClamshellWrite = nil
+            requestClamshellWrite(next)
+            return
+        }
+        let confirmed = result.success && telemetry.observedSleepDisabled == request.enabled
+        if confirmed {
+            needsManualSleepRecovery = false
+            if request.enabled, wantsClamshellLock {
+                verifiedClamshellSession = true
+                if !request.repair { verifyAfterHardwareChange() }
+                appendLog(request.repair
+                    ? ZtatL10n.tr("已重新确认合盖保护", "Clamshell protection restored and verified")
+                    : ZtatL10n.tr("内核已确认合盖不休眠", "Kernel confirmed clamshell protection"))
+                if request.allowPrompt { showToast(ZtatL10n.tr("合盖不休眠已开启", "Clamshell keep-awake enabled")) }
+            } else if !request.enabled {
+                appendLog(ZtatL10n.tr("内核已确认恢复合盖休眠", "Kernel confirmed clamshell sleep restored"))
+                if request.allowPrompt { showToast(ZtatL10n.tr("已解除合盖不休眠锁", "Clamshell lock disabled")) }
+                if request.enforceLidSleep { system.enforceLidSleepIfClosed() }
+            }
+        } else {
+            if !request.enabled { needsManualSleepRecovery = true }
+            let message = result.error ?? ZtatL10n.tr("内核读回与请求不一致", "Kernel readback did not match the request")
+            appendLog(ZtatL10n.tr("合盖保护未确认：\(message)", "Clamshell change not confirmed: \(message)"), isWarning: true)
+            if request.allowPrompt { showToast(ZtatL10n.tr("合盖状态未确认，请检查授权和电源状态", "Clamshell state unconfirmed; check permissions and power state")) }
+        }
+        if !cutOffGuardIfNeeded() { publishSnapshot() }
+    }
+
     public func toggleBlackoutMode() {
+        guard !terminating else { return }
         if isBlackoutActive {
             _ = system.display.disableBlackout(retryOnFailure: true)
             isBlackoutActive = false
@@ -448,8 +541,8 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             alert.alertStyle = .informational
             alert.messageText = ZtatL10n.tr("即将开启物理熄屏挂机 (背光 0%)", "Enable Physical Blackout (0% Backlight)?")
             alert.informativeText = ZtatL10n.tr(
-                "仅将内建屏幕背光调至 0%，GPU 渲染与远程桌面（VNC/屏幕共享）保持完全正常。\n\n随时按 Esc、⌘⌥B 或键盘亮度增键 (F2) 即可立即恢复亮度。",
-                "Sets only the built-in display backlight to 0% while keeping GPU rendering and remote desktop active.\n\nPress Esc, ⌘⌥B, or the Brightness Up key (F2) at any time to restore."
+                "仅将内建屏幕背光调至 0%，不会模拟输入或唤醒已睡眠的显示器。远程画面取决于 macOS 当前显示状态。\n\n按 Esc、⌘⌥B 或键盘亮度增键 (F2) 可恢复亮度。",
+                "Dims only the built-in backlight to 0%, without simulating input or waking sleeping displays. Remote video depends on macOS display state.\n\nPress Esc, ⌘⌥B, or Brightness Up (F2) to restore brightness."
             )
             alert.addButton(withTitle: ZtatL10n.tr("立即熄屏", "Enable Blackout"))
             alert.addButton(withTitle: ZtatL10n.tr("取消", "Cancel"))
@@ -480,7 +573,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
 
     public func togglePasswordlessSudo() {
         guard !isBusy else { return }
-        isBusy = true
+        isUpdatingSudoers = true
         let currentlyReady = telemetry.isPasswordlessSudoReady
         Task { [weak self] in
             let res = currentlyReady
@@ -488,7 +581,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
                 : await ClamshellSudoEngine.shared.installPasswordlessSudoers()
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                self.isBusy = false
+                self.isUpdatingSudoers = false
                 if res.success {
                     self.telemetry.isPasswordlessSudoReady = !currentlyReady
                     self.appendLog(
@@ -506,7 +599,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
 
     public func setDuration(_ duration: PowerGuardDuration) {
         selectedDuration = duration
-        if isIdleKeepAwakeActive {
+        if hasGuardSession {
             let exp: Date? = duration == .infinite ? nil : Date().addingTimeInterval(duration.rawValue)
             scheduleExpiration(exp)
             publishSnapshot()
@@ -520,11 +613,13 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     // MARK: - Internal Assertion & Event Handling
 
     private func enableIdleKeepAwake(expiration: Date?) {
+        guard !terminating else { return }
         refreshIdleAssertions()
         scheduleExpiration(expiration)
-        reconcileDisplayAssertion()
-        appendLog(ZtatL10n.tr("已开启系统防休眠断言（\(selectedDuration.displayTitle)）", "Enabled idle sleep assertions (\(selectedDuration.displayTitle))"))
-        publishSnapshot()
+        refreshTelemetry()
+        if isIdleKeepAwakeActive {
+            appendLog(ZtatL10n.tr("已开启防空闲休眠", "Idle sleep assertion is active"))
+        }
     }
 
     private func refreshIdleAssertions() {
@@ -552,9 +647,8 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         guard let date else { return }
         let t = Timer(fire: date, interval: 0, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.appendLog(ZtatL10n.tr("定时保活已到期，自动恢复默认休眠", "Keep-awake timer expired; restoring default sleep"))
-                self.disableAll()
+                guard let self, self.expirationDate == date else { return }
+                _ = self.cutOffGuardIfNeeded()
             }
         }
         t.tolerance = 1.0
@@ -565,10 +659,9 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     private func reconcileDisplayAssertion() {
         // This assertion can keep an already awake display from idling, but cannot wake it.
         // A closed lid, a sleeping display and a locked session are not user activity.
-        let wantsDisplayHold = (isIdleKeepAwakeActive && !allowDisplaySleep)
-            || (isBlackoutActive && keepFramebufferAwake)
+        let wantsDisplayHold = isBlackoutActive ? keepFramebufferAwake : (isIdleKeepAwakeActive && !allowDisplaySleep)
         let shouldHold = wantsDisplayHold && !telemetry.lidClosed && !telemetry.displayAsleep
-            && !sessionLocked && !system.isSessionLocked()
+            && !systemSleeping && !sessionLocked && !system.isSessionLocked()
         if shouldHold, displaySleepAssertionID == 0 {
             displaySleepAssertionID = system.createIdleAssertion(true)
         } else if !shouldHold, displaySleepAssertionID != 0 {
@@ -577,31 +670,57 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         }
     }
 
-    func handleHardwareEvent() {
-        refreshTelemetry()
+    func handleHardwareEvent() { refreshTelemetry() }
 
-        // Low-battery anti-overheat & anti-drain full cutoff
-        if lowBatteryAutoRestore,
-           isAnyGuardActive,
-           !telemetry.isOnACPower,
-           !telemetry.isCharging,
-           let pct = telemetry.batteryPercentage,
-           pct <= lowBatteryThreshold {
-            appendLog(
-                ZtatL10n.tr("电池电量低至 \(pct)%（阈值 \(lowBatteryThreshold)%），自动解除全部保活并允许休眠",
-                           "Battery reached \(pct)% (cutoff \(lowBatteryThreshold)%); disabling all keep-awake"),
-                isWarning: true
-            )
-            disableAll()
+    /// In-app intent has a deadline; the persistent owner marker is only for cleanup after a crash.
+    @discardableResult
+    private func cutOffGuardIfNeeded() -> Bool {
+        let expired = expirationDate.map { $0 <= Date() } == true
+        let lowBattery = lowBatteryAutoRestore && !telemetry.isOnACPower && !telemetry.isCharging
+            && (telemetry.batteryPercentage.map { $0 <= lowBatteryThreshold } == true)
+        guard expired || lowBattery else { return false }
+        if expirationDate != nil || wantsClamshellLock || isIdleKeepAwakeActive || isBlackoutActive {
+            appendLog(expired
+                ? ZtatL10n.tr("定时保活已到期，恢复默认休眠", "Keep-awake expired; restoring default sleep")
+                : ZtatL10n.tr("电量已达到阈值，停止保活", "Battery cutoff reached; disabling guard"), isWarning: lowBattery)
+            disableAll(allowPrompt: false)
+        }
+        return true
+    }
+
+    private func repairClamshellIfNeeded() {
+        guard wantsClamshellLock, verifiedClamshellSession, !attemptedRepair,
+              !systemSleeping, clamshellWrite == nil, telemetry.observedSleepDisabled == false else { return }
+        // The CLI or another explicit restore may have cleared the shared ownership marker.
+        // Never silently re-enable a global override after a verified explicit stop.
+        guard system.ownsSleepDisable() else {
+            cancelClamshellIntent()
+            return
+        }
+        attemptedRepair = true
+        requestClamshellWrite(.init(enabled: true, allowPrompt: false, repair: true))
+    }
+
+    private func verifyAfterHardwareChange() {
+        // powerd can apply its settings after the I/O notification. Do two bounded reads,
+        // not a repeating timer, while a user-requested clamshell session is armed.
+        postHardwareCheck?.cancel()
+        postHardwareCheck = nil
+        guard !terminating, !systemSleeping, wantsClamshellLock, verifiedClamshellSession else { return }
+        postHardwareCheck = Task { [weak self] in
+            for delay in [Duration.milliseconds(500), .milliseconds(1500)] {
+                do { try await Task.sleep(for: delay) } catch { return }
+                self?.refreshTelemetry()
+            }
         }
     }
 
     private func reconcileLidBrightness() {
-        if didAutoDimForLid, !telemetry.lidClosed {
+        if didAutoDimForLid, !telemetry.lidClosed || !wantsClamshellLock {
             didAutoDimForLid = false
             _ = system.display.disableBlackout(retryOnFailure: true)
             appendLog(ZtatL10n.tr("检测到开盖，已自动恢复内建屏幕背光", "Lid opened; restored built-in backlight"))
-        } else if autoDimOnLidClose, isClamshellLocked, telemetry.lidClosed,
+        } else if autoDimOnLidClose, wantsClamshellLock, isClamshellLocked, telemetry.lidClosed,
                   !didAutoDimForLid, !isBlackoutActive, system.display.enableBlackout() {
             didAutoDimForLid = true
             appendLog(ZtatL10n.tr("检测到合盖，已自动关闭内建屏幕背光", "Lid closed; dimmed built-in backlight"))
@@ -610,7 +729,9 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
 
     public func refreshTelemetry() { refreshTelemetry(displayAsleep: nil) }
 
-    private func refreshTelemetry(displayAsleep: Bool?) {
+    private func refreshTelemetry(displayAsleep: Bool? = nil, reconcileSession: Bool = true) {
+        guard !terminating else { return }
+        let previous = telemetry
         let sudoReady = ClamshellSudoEngine.shared.isPasswordlessSudoReadyCached()
         var next = system.snapshot(sudoReady)
         if let displayAsleep { next.displayAsleep = displayAsleep }
@@ -620,9 +741,13 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         next.supportsHighPowerMode = telemetry.supportsHighPowerMode
         telemetry = next
         isClamshellLocked = next.sleepDisabledKernel
-        if !next.sleepDisabledKernel {
-            needsManualSleepRecovery = false
+        if next.observedSleepDisabled == false { needsManualSleepRecovery = false }
+        // A write's own notification must not replenish the repair budget.
+        if previous.lidClosed != next.lidClosed || previous.isOnACPower != next.isOnACPower {
+            attemptedRepair = false
+            verifyAfterHardwareChange()
         }
+        if reconcileSession, cutOffGuardIfNeeded() { publishSnapshot(); return }
 
         reconcileLidBrightness()
         if isBlackoutActive && !next.lidClosed && !next.displayAsleep && system.display.reconcileExternalBrightnessChange() {
@@ -631,6 +756,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             appendLog(ZtatL10n.tr("检测到手动调亮屏幕，已自动退出熄屏状态", "Manual brightness increase detected; exited blackout"))
         }
         reconcileDisplayAssertion()
+        if reconcileSession { repairClamshellIfNeeded() }
         publishSnapshot()
     }
 
@@ -638,32 +764,24 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         if system.display.recoverFromCrashIfNeeded() {
             appendLog(ZtatL10n.tr("检测到上次异常退出处于熄屏状态，已自动恢复屏幕亮度", "Recovered built-in brightness after unclean exit"), isWarning: true)
         }
-        if defaults.bool(forKey: PowerGuardDefaultsKey.sleepDisabledOwned) {
-            let root = HardwarePowerProbe.shared.readRootDomainState()
-            if root.sleepDisabled {
-                Task { [weak self] in
-                    if ClamshellSudoEngine.shared.probeClamshellSudoSync() {
-                        let res = await ClamshellSudoEngine.shared.setSleepDisabled(false)
-                        if res.success {
-                            await MainActor.run { [weak self] in
-                                self?.appendLog(ZtatL10n.tr("已从上次异常退出自动恢复系统默认合盖休眠", "Recovered default clamshell sleep after unclean exit"), isWarning: true)
-                                self?.refreshTelemetry()
-                            }
-                        }
-                    } else {
-                        await MainActor.run { [weak self] in
-                            self?.needsManualSleepRecovery = true
-                            self?.appendLog(
-                                ZtatL10n.tr("上次退出时仍处于合盖不休眠状态，点击“恢复系统默认休眠”可立即解除", "Previous session exited with clamshell sleep disabled; click Restore Default Sleep to clear"),
-                                isWarning: true
-                            )
-                        }
-                    }
-                }
-            } else {
-                defaults.removeObject(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)
-            }
+        if system.ownsSleepDisable() {
+            requestClamshellWrite(.init(enabled: false, allowPrompt: false))
         }
+    }
+
+    func handleSystemWillSleep() {
+        guard !terminating else { return }
+        systemSleeping = true
+        postHardwareCheck?.cancel()
+        reconcileDisplayAssertion()
+    }
+
+    func handleSystemDidWake() {
+        guard !terminating else { return }
+        systemSleeping = false
+        attemptedRepair = false
+        refreshTelemetry()
+        verifyAfterHardwareChange()
     }
 
     func handleScreensDidSleep() {
@@ -671,6 +789,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     }
 
     func handleSessionLockChanged(_ locked: Bool) {
+        guard !terminating else { return }
         sessionLocked = locked
         refreshTelemetry()
     }
@@ -701,10 +820,13 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             })
         }
         workspaceObservers.append(
+            nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.handleSystemWillSleep() }
+            }
+        )
+        workspaceObservers.append(
             nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.refreshTelemetry()
-                }
+                Task { @MainActor [weak self] in self?.handleSystemDidWake() }
             }
         )
         workspaceObservers.append(
@@ -805,7 +927,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     }
 
     private func publishSnapshot() {
-        ZtatPowerGuardRegistry.shared.publish(currentSnapshot)
+        if started, !terminating { ZtatPowerGuardRegistry.shared.publish(currentSnapshot) }
     }
 
     private func appendLog(_ message: String, isWarning: Bool = false) {

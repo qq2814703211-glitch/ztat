@@ -28,12 +28,17 @@ public final class HardwarePowerProbe: @unchecked Sendable {
     }
 
     public func readRootDomainState() -> (lidClosed: Bool, sleepDisabled: Bool) {
+        let observed = readRootDomainObservation()
+        return (observed.lidClosed, observed.sleepDisabled == true)
+    }
+
+    func readRootDomainObservation() -> (lidClosed: Bool, sleepDisabled: Bool?) {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        guard service != 0 else { return (false, false) }
+        guard service != 0 else { return (false, nil) }
         defer { IOObjectRelease(service) }
 
         let lid = (IORegistryEntryCreateCFProperty(service, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool) ?? false
-        let sleepDisabled = (IORegistryEntryCreateCFProperty(service, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool) ?? false
+        let sleepDisabled = IORegistryEntryCreateCFProperty(service, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool
         return (lid, sleepDisabled)
     }
 
@@ -73,10 +78,10 @@ public final class HardwarePowerProbe: @unchecked Sendable {
 
     public func snapshot(passwordlessSudoReady: Bool) -> PowerGuardTelemetry {
         var t = PowerGuardTelemetry()
-        let root = readRootDomainState()
+        let root = readRootDomainObservation()
         let pwr = readPowerSource()
         t.lidClosed = root.lidClosed
-        t.sleepDisabledKernel = root.sleepDisabled
+        t.observedSleepDisabled = root.sleepDisabled
         t.displayAsleep = isMainDisplayAsleep()
         t.isOnACPower = pwr.isOnAC
         t.batteryPercentage = pwr.percentage
@@ -165,8 +170,8 @@ public final class HardwarePowerProbe: @unchecked Sendable {
     public func enforceLidSleepIfClosed(maxAttempts: Int = 6) {
         DispatchQueue.global(qos: .utility).async {
             for attempt in 0..<maxAttempts {
-                let root = self.readRootDomainState()
-                guard root.lidClosed, !root.sleepDisabled else { return }
+                let root = self.readRootDomainObservation()
+                guard root.lidClosed, root.sleepDisabled == false else { return }
                 let domain = IOPMFindPowerManagement(kIOMainPortDefault)
                 if domain != 0 {
                     let kr = IOPMSleepSystem(domain)

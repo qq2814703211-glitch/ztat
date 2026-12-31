@@ -89,12 +89,17 @@ public extension Notification.Name {
     static let ztatAppearanceDidChange = Notification.Name("dev.ztat.appearanceDidChange")
 }
 
+public enum ZtatClamshellProtection: Equatable, Sendable {
+    case off, checking, protected, unavailable, unknown
+}
+
 /// Cross-module read-only snapshot of ZtatPowerGuard so Dynamic Island,
 /// Status Hub (Power Modes / Quick Actions / Battery), and ZtatApp stay synchronized without circular dependencies.
 public struct ZtatPowerGuardSnapshot: Equatable, Sendable {
     public var isActive: Bool
     public var isIdleKeepAwakeActive: Bool
     public var isClamshellLocked: Bool
+    public var clamshellProtection: ZtatClamshellProtection
     public var isBlackoutActive: Bool
     public var isLidClosed: Bool
     public var isDisplayAsleep: Bool
@@ -125,11 +130,13 @@ public struct ZtatPowerGuardSnapshot: Equatable, Sendable {
         isLowPowerMode: Bool = false,
         isHighPowerMode: Bool = false,
         supportsHighPowerMode: Bool = false,
-        isPasswordlessSudoReady: Bool = false
+        isPasswordlessSudoReady: Bool = false,
+        clamshellProtection: ZtatClamshellProtection? = nil
     ) {
         self.isActive = isActive
         self.isIdleKeepAwakeActive = isIdleKeepAwakeActive
         self.isClamshellLocked = isClamshellLocked
+        self.clamshellProtection = clamshellProtection ?? (isClamshellLocked ? .protected : .off)
         self.isBlackoutActive = isBlackoutActive
         self.isLidClosed = isLidClosed
         self.isDisplayAsleep = isDisplayAsleep

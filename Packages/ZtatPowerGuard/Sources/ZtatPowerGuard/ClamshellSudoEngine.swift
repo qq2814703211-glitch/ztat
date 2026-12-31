@@ -14,7 +14,10 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
     public static let sudoersPath = "/etc/sudoers.d/ztat-powerguard"
 
     private let queue = DispatchQueue(label: "dev.ztat.powerguard.pmset", qos: .userInitiated)
+    // Separate from power modes: an unrelated authentication dialog must not block lid recovery.
+    private let clamshellQueue = DispatchQueue(label: "dev.ztat.powerguard.clamshell", qos: .userInitiated)
     private let stateLock = NSLock()
+    private var clamshellTerminating = false
     private var cachedSudoReady: Bool?
     private var cachedClamshellSudoOnly: Bool = false
     private var cachedCapabilities: PowerModeCapabilities?
@@ -62,16 +65,17 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
         }
     }
 
-    /// Probes whether the core clamshell rule (`pmset disablesleep 0`) is passwordless.
+    /// Both transitions must be authorized before calling the clamshell rule ready.
     public func probeClamshellSudoSync() -> Bool {
-        let res = runProcess("/usr/bin/sudo", ["-n", "-l", "/usr/bin/pmset", "disablesleep", "0"], timeout: 4.0)
-        return res.exitCode == 0
+        ["0", "1"].allSatisfy { value in
+            runProcess("/usr/bin/sudo", ["-n", "-l", "/usr/bin/pmset", "disablesleep", value], timeout: 4).exitCode == 0
+        }
     }
 
     /// Probes whether the full unified power rule (clamshell + lowpowermode + powermode) is installed.
     public func probePasswordlessSudoSync() -> Bool {
+        guard probeClamshellSudoSync() else { return false }
         let checks: [[String]] = [
-            ["-n", "-l", "/usr/bin/pmset", "disablesleep", "0"],
             ["-n", "-l", "/usr/bin/pmset", "-a", "lowpowermode", "0"],
             ["-n", "-l", "/usr/bin/pmset", "-a", "powermode", "0"],
         ]
@@ -86,47 +90,79 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
 
     // MARK: - Clamshell Lock (`pmset disablesleep`)
 
-    public func setSleepDisabled(_ disabled: Bool) async -> (success: Bool, error: String?) {
+    public func setSleepDisabled(
+        _ disabled: Bool, allowInteractivePrompt: Bool = true
+    ) async -> (success: Bool, error: String?) {
         await withCheckedContinuation { cont in
-            queue.async {
-                let result = self.setSleepDisabledSync(disabled)
-                cont.resume(returning: result)
+            clamshellQueue.async {
+                cont.resume(returning: self.writeSleepDisabled(disabled, allowInteractivePrompt: allowInteractivePrompt))
             }
         }
     }
 
     public func setSleepDisabledSync(_ disabled: Bool) -> (success: Bool, error: String?) {
+        clamshellQueue.sync { writeSleepDisabled(disabled, allowInteractivePrompt: true) }
+    }
+
+    /// Cancel a pending auth prompt and let a bounded write finish before clearing our setting.
+    /// No late asynchronous enable may run after the final clear, and quit never opens a prompt.
+    func finishClamshellForTermination(restore: Bool) -> (success: Bool, error: String?) {
+        stateLock.withLock { clamshellTerminating = true }
+        return clamshellQueue.sync {
+            guard restore else { return (true, nil) }
+            return writeSleepDisabled(false, allowInteractivePrompt: false, onTermination: true)
+        }
+    }
+
+    private func writeSleepDisabled(
+        _ disabled: Bool, allowInteractivePrompt: Bool, onTermination: Bool = false
+    ) -> (success: Bool, error: String?) {
+        if !onTermination && stateLock.withLock({ clamshellTerminating }) {
+            return (false, "Clamshell session is terminating")
+        }
         let arg = disabled ? "1" : "0"
+        let defaults = PowerGuardDefaults.store
+        let ownedKey = PowerGuardDefaultsKey.sleepDisabledOwned
+        let wasOwned = defaults.bool(forKey: ownedKey)
         if disabled {
-            PowerGuardDefaults.store.set(true, forKey: PowerGuardDefaultsKey.sleepDisabledOwned)
+            defaults.set(true, forKey: ownedKey)
+            // Persist before the global write, including across the standalone CLI and app processes.
+            _ = defaults.synchronize()
         }
 
-        // Fast path: passwordless sudo (works for both legacy 2-command and full unified rules)
-        if probeClamshellSudoSync() {
-            let res = runProcess("/usr/bin/sudo", ["-n", "/usr/bin/pmset", "disablesleep", arg], timeout: 5.0)
-            if res.exitCode == 0 {
-                if !disabled {
-                    PowerGuardDefaults.store.removeObject(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)
+        // Test the exact command by invoking it with -n; no interactive fallback during repairs.
+        var result = runProcess("/usr/bin/sudo", ["-n", "/usr/bin/pmset", "disablesleep", arg], timeout: 5)
+        let sudoTimedOut = result.exitCode == -2
+        if result.exitCode != 0, allowInteractivePrompt, !sudoTimedOut,
+           !stateLock.withLock({ clamshellTerminating }) {
+            let script = "do shell script \"/usr/bin/pmset disablesleep \(arg)\" with administrator privileges"
+            result = runProcess("/usr/bin/osascript", ["-e", script], timeout: nil, cancelled: { [self] in
+                stateLock.withLock { clamshellTerminating }
+            })
+        }
+
+        if result.exitCode == 0 {
+            // pmset commits preferences; powerd may publish the new root-domain property later.
+            for attempt in 0..<10 {
+                if HardwarePowerProbe.shared.readRootDomainObservation().sleepDisabled == disabled {
+                    if !disabled {
+                        defaults.removeObject(forKey: ownedKey)
+                        _ = defaults.synchronize()
+                    }
+                    return (true, nil)
                 }
-                return (true, nil)
+                if attempt < 9 { Thread.sleep(forTimeInterval: 0.1) }
             }
+            return (false, "pmset exited successfully, but IOPMrootDomain did not confirm SleepDisabled=\(arg)")
         }
 
-        // Fallback: authenticated AppleScript elevation
-        let script = "do shell script \"/usr/bin/pmset disablesleep \(arg)\" with administrator privileges"
-        let res = runProcess("/usr/bin/osascript", ["-e", script], timeout: nil)
-        if res.exitCode == 0 {
-            if !disabled {
-                PowerGuardDefaults.store.removeObject(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)
-            }
-            return (true, nil)
+        // A timeout or unchanged/unknown readback cannot discharge a prior crash-recovery marker.
+        if disabled, !wasOwned, result.exitCode != -2,
+           HardwarePowerProbe.shared.readRootDomainObservation().sleepDisabled == false {
+            defaults.removeObject(forKey: ownedKey)
+            _ = defaults.synchronize()
         }
-
-        if disabled {
-            PowerGuardDefaults.store.removeObject(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)
-        }
-        let msg = res.stderr.isEmpty ? "pmset exit \(res.exitCode)" : res.stderr
-        return (false, msg)
+        return (false, result.stderr.isEmpty ? "pmset exit \(result.exitCode)" : result.stderr)
     }
 
     // MARK: - Unified Low / High Power Modes (`pmset -a lowpowermode` / `powermode` / `highpowermode`)
@@ -373,7 +409,8 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
     private func runProcess(
         _ launchPath: String,
         _ args: [String],
-        timeout: TimeInterval?
+        timeout: TimeInterval?,
+        cancelled: (() -> Bool)? = nil
     ) -> (exitCode: Int32, stdout: String, stderr: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launchPath)
@@ -392,14 +429,22 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
             return (-1, "", error.localizedDescription)
         }
 
+        func stopProcess() {
+            if process.isRunning { process.terminate() }
+            _ = done.wait(timeout: .now() + 0.5)
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
         if let timeout {
             if done.wait(timeout: .now() + timeout) == .timedOut {
-                process.terminate()
-                _ = done.wait(timeout: .now() + 0.5)
-                if process.isRunning {
-                    kill(process.processIdentifier, SIGKILL)
-                }
+                stopProcess()
                 return (-2, "", "Command timed out after \(Int(timeout))s")
+            }
+        } else if let cancelled {
+            while done.wait(timeout: .now() + 0.1) == .timedOut {
+                if cancelled() {
+                    stopProcess()
+                    return (-2, "", "Authentication cancelled during termination")
+                }
             }
         } else {
             done.wait()

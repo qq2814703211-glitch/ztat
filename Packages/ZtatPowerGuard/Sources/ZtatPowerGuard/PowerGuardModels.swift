@@ -44,7 +44,12 @@ public enum PowerGuardDuration: TimeInterval, CaseIterable, Identifiable, Sendab
 
 public struct PowerGuardTelemetry: Equatable, Sendable {
     public var lidClosed: Bool = false
-    public var sleepDisabledKernel: Bool = false
+    // The absence of a kernel observation is neither confirmed off nor confirmed on.
+    public internal(set) var observedSleepDisabled: Bool?
+    public var sleepDisabledKernel: Bool {
+        get { observedSleepDisabled == true }
+        set { observedSleepDisabled = newValue }
+    }
     public var displayAsleep: Bool = false
     public var isOnACPower: Bool = true
     public var batteryPercentage: Int? = nil

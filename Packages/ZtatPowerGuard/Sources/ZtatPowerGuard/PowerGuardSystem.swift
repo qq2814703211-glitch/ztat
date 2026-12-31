@@ -34,4 +34,12 @@ struct PowerGuardSystem {
         return result == kIOReturnSuccess ? id : 0
     }
     var releaseIdleAssertion: (IOPMAssertionID) -> Void = { _ = IOPMAssertionRelease($0) }
+    var ownsSleepDisable: () -> Bool = { PowerGuardDefaults.store.bool(forKey: PowerGuardDefaultsKey.sleepDisabledOwned) }
+    var writeSleepDisabled: (_ enabled: Bool, _ allowPrompt: Bool) async -> (success: Bool, error: String?) = {
+        await ClamshellSudoEngine.shared.setSleepDisabled($0, allowInteractivePrompt: $1)
+    }
+    var stopClamshellWrites: (_ restore: Bool) -> (success: Bool, error: String?) = {
+        ClamshellSudoEngine.shared.finishClamshellForTermination(restore: $0)
+    }
+    var enforceLidSleepIfClosed: () -> Void = { HardwarePowerProbe.shared.enforceLidSleepIfClosed() }
 }

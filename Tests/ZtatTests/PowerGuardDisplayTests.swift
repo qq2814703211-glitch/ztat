@@ -24,8 +24,11 @@ struct PowerGuardDisplayTests {
     func sleepingDisplayDoesNotDeclareUserActivityOnLidClose() {
         let display = PowerGuardTestDisplay()
         var observed = PowerGuardTelemetry()
-        let guardSystem = PowerGuardSystem(display: display, snapshot: { _ in observed },
+        observed.sleepDisabledKernel = false
+        var guardSystem = PowerGuardSystem(display: display, snapshot: { _ in observed },
                                           createIdleAssertion: { $0 ? 2 : 1 }, releaseIdleAssertion: { _ in })
+        guardSystem.ownsSleepDisable = { false }
+        guardSystem.stopClamshellWrites = { _ in (true, nil) }
         let suite = "PowerGuardDisplayTests.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -42,5 +45,42 @@ struct PowerGuardDisplayTests {
         #expect(coordinator.currentSnapshot.isDisplayAsleep)
         #expect(coordinator.currentSnapshot.isIdleKeepAwakeActive)
         #expect(display.userActivityCount == 0, "A screen-off event must not wake the display by impersonating local activity")
+    }
+
+    @Test @MainActor
+    func manualLockReleasesDisplayHoldAndWakeDoesNotReacquireItUntilUnlock() {
+        let display = PowerGuardTestDisplay()
+        var observed = PowerGuardTelemetry()
+        observed.sleepDisabledKernel = false
+        var holds = Set<UInt32>()
+        let system = PowerGuardSystem(display: display, snapshot: { _ in observed }, isSessionLocked: { false },
+                                      createIdleAssertion: { display in
+            let id: UInt32 = display ? 2 : 1
+            holds.insert(id)
+            return id
+        }, releaseIdleAssertion: { _ = holds.remove($0) }, stopClamshellWrites: { _ in (true, nil) })
+        let suite = "PowerGuardDisplayTests.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        let coordinator = PowerGuardCoordinator(system: system, defaults: defaults)
+        defer {
+            coordinator.stopForTermination()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        coordinator.activateForDuration(seconds: nil)
+        #expect(holds == [1, 2])
+        coordinator.handleSessionLockChanged(true)
+        #expect(holds == [1])
+        // A system wake may occur while the macOS lock screen is still present.
+        coordinator.handleSystemWillSleep()
+        coordinator.handleSystemDidWake()
+        #expect(holds == [1])
+        observed.displayAsleep = true
+        coordinator.handleScreensDidSleep()
+        coordinator.handleSessionLockChanged(false)
+        #expect(holds == [1])
+        observed.displayAsleep = false
+        coordinator.refreshTelemetry()
+        #expect(holds == [1, 2])
+        #expect(display.userActivityCount == 0)
     }
 }

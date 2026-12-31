@@ -21,7 +21,7 @@ public struct PowerGuardPanelView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text(ZtatL10n.tr("上次退出未恢复合盖休眠", "Unclean exit left sleep disabled"))
+                    Text(ZtatL10n.tr("尚未确认恢复合盖休眠", "Clamshell sleep not restored"))
                         .font(.system(size: 11, weight: .medium))
                     Spacer(minLength: 4)
                     Button(ZtatL10n.tr("立即恢复", "Restore")) {
@@ -74,10 +74,11 @@ public struct PowerGuardPanelView: View {
     // MARK: - Hero Remote-Ready Card
 
     private var heroCard: some View {
-        let active = coordinator.isAnyGuardActive
-        let accent: Color = coordinator.isBlackoutActive
+        let active = coordinator.hasGuardSession
+        let attention = coordinator.clamshellProtection == .unavailable || coordinator.needsManualSleepRecovery
+        let accent: Color = attention ? .orange : (coordinator.isBlackoutActive
             ? .indigo
-            : (coordinator.isClamshellLocked ? .orange : (active ? .green : .secondary))
+            : (coordinator.isClamshellLocked ? .orange : (active ? .green : .secondary)))
 
         return VStack(spacing: 8) {
             HStack(spacing: 10) {
@@ -105,7 +106,7 @@ public struct PowerGuardPanelView: View {
                         }
                     } else {
                         Text(active
-                             ? ZtatL10n.tr("持续保活中 · 远程桌面与合盖就绪", "Active · Remote & Clamshell Ready")
+                             ? ZtatL10n.tr("已选择不限时 · 可随时停止", "No timer · stop at any time")
                              : ZtatL10n.tr("一键开启合盖不休眠与远程保活", "One-click Remote-Ready Keep-Awake"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -118,7 +119,7 @@ public struct PowerGuardPanelView: View {
                 Button {
                     coordinator.toggleRemoteReadyMode()
                 } label: {
-                    if coordinator.isBusy {
+                    if coordinator.isBusy && !active {
                         ProgressView()
                             .controlSize(.small)
                             .frame(width: 58, height: 26)
@@ -135,7 +136,7 @@ public struct PowerGuardPanelView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(coordinator.isBusy)
+                .disabled(coordinator.isBusy && !active)
             }
 
             if coordinator.expirationDate != nil {
@@ -155,6 +156,9 @@ public struct PowerGuardPanelView: View {
     }
 
     private var heroIconName: String {
+        if coordinator.clamshellProtection == .unavailable || coordinator.needsManualSleepRecovery {
+            return "exclamationmark.triangle"
+        }
         if coordinator.isBlackoutActive { return "moon.stars.fill" }
         if coordinator.isClamshellLocked { return "laptopcomputer.slash" }
         if coordinator.isIdleKeepAwakeActive { return "bolt.shield.fill" }
@@ -233,11 +237,7 @@ public struct PowerGuardPanelView: View {
             actionTile(
                 icon: coordinator.isClamshellLocked ? "lock.laptopcomputer" : "laptopcomputer",
                 title: ZtatL10n.tr("合盖不休眠", "Clamshell Lock"),
-                subtitle: coordinator.isClamshellLocked
-                    ? ZtatL10n.tr("内核已锁定", "Kernel Locked")
-                    : (coordinator.telemetry.isPasswordlessSudoReady
-                       ? ZtatL10n.tr("免密就绪", "Ready (No PW)")
-                       : ZtatL10n.tr("需管理员授权", "Admin Prompt")),
+                subtitle: clamshellSubtitle,
                 isActive: coordinator.isClamshellLocked,
                 accent: .orange,
                 disabled: coordinator.isBusy
@@ -258,6 +258,19 @@ public struct PowerGuardPanelView: View {
             ) {
                 coordinator.toggleBlackoutMode()
             }
+        }
+    }
+
+    private var clamshellSubtitle: String {
+        switch coordinator.clamshellProtection {
+        case .protected: return ZtatL10n.tr("内核已锁定", "Kernel Locked")
+        case .checking: return ZtatL10n.tr("正在检查", "Checking")
+        case .unavailable: return ZtatL10n.tr("未确认 · 点按重试", "Unconfirmed · Retry")
+        case .unknown: return ZtatL10n.tr("内核未报告状态", "Kernel state unknown")
+        case .off:
+            return coordinator.telemetry.isPasswordlessSudoReady || coordinator.telemetry.isClamshellSudoLegacyOnly
+                ? ZtatL10n.tr("免密就绪", "Ready (No PW)")
+                : ZtatL10n.tr("需管理员授权", "Admin Prompt")
         }
     }
 
@@ -320,7 +333,8 @@ public struct PowerGuardPanelView: View {
             telemetryCell(
                 icon: "cpu",
                 label: ZtatL10n.tr("内核休眠锁", "Kernel Sleep"),
-                value: t.sleepDisabledKernel ? "disablesleep 1" : ZtatL10n.tr("系统默认", "Default"),
+                value: t.observedSleepDisabled.map { $0 ? "disablesleep 1" : ZtatL10n.tr("系统默认", "Default") }
+                    ?? ZtatL10n.tr("未知", "Unknown"),
                 tint: t.sleepDisabledKernel ? .green : .secondary
             )
             telemetryCell(
@@ -396,7 +410,7 @@ public struct PowerGuardPanelView: View {
             if showOptions {
                 Divider().opacity(0.35).padding(.horizontal, 10)
                 VStack(spacing: 7) {
-                    optionToggle(ZtatL10n.tr("保持远程显存唤醒", "Keep Framebuffer Awake"), isOn: $coordinator.keepFramebufferAwake)
+                    optionToggle(ZtatL10n.tr("物理熄屏保持已唤醒画面", "Hold awake display during blackout"), isOn: $coordinator.keepFramebufferAwake)
                     optionToggle(ZtatL10n.tr("合盖时自动 0% 背光", "Auto-Dim Built-in on Lid Close"), isOn: $coordinator.autoDimOnLidClose)
                     optionToggle(ZtatL10n.tr("允许仅屏幕空闲关闭", "Allow Display Idle Sleep"), isOn: $coordinator.allowDisplaySleep)
                     optionToggle(ZtatL10n.tr("退出 ztat 时恢复系统默认休眠", "Restore Sleep on Quit"), isOn: $coordinator.restoreSleepOnQuit)

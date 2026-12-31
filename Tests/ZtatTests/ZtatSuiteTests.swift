@@ -142,13 +142,9 @@ struct ZtatPowerGuardTests {
         }
     }
 
-    @Test("DisplayBlackoutEngine resolves a valid display target and never leaks wake assertions")
-    func displayTargetAndWakeGuard() {
-        let displayID = DisplayBlackoutEngine.shared.targetBuiltInDisplayID()
-        #expect(displayID != 0)
-        DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
-        DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
-        DisplayBlackoutEngine.shared.releaseFramebufferWakeAssertion()
+    @Test("DisplayBlackoutEngine resolves a valid display target without waking it")
+    func displayTarget() {
+        #expect(DisplayBlackoutEngine.shared.targetBuiltInDisplayID() != 0)
     }
 }
 
