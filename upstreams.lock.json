@@ -49,7 +49,8 @@
         "Fix applicationWillTerminate singleton instantiation storm via loaded-service tracking",
         "Consolidate duplicate 0.8s pasteboard polling timers via ZtatCore.SharedPasteboardMonitor",
         "Debounce global UserDefaults.didChangeNotification scans in Permissions",
-        "Port scoped permissions, recorder finish barrier and asynchronous Dock/Shelf/clipboard updates via ZtatVorssaintHost; keep quiet screenshot copy and host-only termination (docs/sync/1.1.6.md)"
+        "Port scoped permissions, recorder finish barrier and asynchronous Dock/Shelf/clipboard updates via ZtatVorssaintHost; keep quiet screenshot copy and host-only termination (docs/sync/1.1.6.md)",
+        "Backport upstream #5109 late close-confirmation guards into AppSwitcher (interactive route + still-closing item) while keeping the local bounded capture-timeout retry and keep-entry policy"
       ]
     },
     "status-trio": {
@@ -76,7 +77,11 @@
         "Pre-filter global .mouseMoved hover events by menu bar bounding strip (>95% idle CPU reduction)",
         "Move DockVisibilityMonitor CGWindowListCopyWindowInfo off MainActor and skip when Dock autohide is off",
         "Fix redundant Localization() instance allocation in AirPodsSystemControls",
-        "Keep a single status item and main-icon editor, panel width/hover/context pool; expose collection, colors and optional actions in host. Do not start upstream sleep/lid control or legacy SMC client (docs/sync/1.1.6.md)"
+        "Keep a single status item and main-icon editor, panel width/hover/context pool; expose collection, colors and optional actions in host. Do not start upstream sleep/lid control or legacy SMC client (docs/sync/1.1.6.md)",
+        "Omit the icon-guide menu-bar preset card in the embedded host (no MenuBarInstancesRuntime consumer); guide keeps panel sections and the single icon, and writes no enabled preset",
+        "Gate the native Charging group in BatterySectionView with ChargeLimitSystemVersionGate.showsNativeChargingGroup() (macOS 26+); legacy SMC charge-limit group stays disabled in ztat",
+        "Align guide.menuBarHelp.findStatusTrioStep across 11 localization tables (historic findztatStep key fixed) while keeping ztat as the visible name",
+        "Backfill ZTAT-PATCH markers on 11 brand-adapted files (logging subsystem, version menu item, accessibility label, export document name, dispatch queue label)"
       ]
     },
     "stats": {

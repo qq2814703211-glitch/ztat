@@ -743,7 +743,7 @@
 "guide.menuBarHelp.overflowStep" = "انقر زر تجاوز السعة في شريط القوائم (السهمان) لعرض الرموز المخفية.";
 "guide.menuBarHelp.menuBarSettingsStep" = "افتح «شريط القوائم» من «إعدادات النظام»، ثم أخفِ عناصر شريط القوائم غير الضرورية، مثل Wi‑Fi أو البطارية أو الصوت.";
 "guide.menuBarHelp.controlCenterStep" = "افتح «مركز التحكم» من «إعدادات النظام»، ثم أوقف «إظهار في شريط القوائم» للعناصر غير الضرورية، مثل Wi‑Fi أو البطارية أو الصوت.";
-"guide.menuBarHelp.findztatStep" = "يجمع ztat هذه الحالات، لذا يمكنك تقليل الرموز المكررة. تظل أدوات تحكم النظام متاحة في مركز التحكم.";
+"guide.menuBarHelp.findStatusTrioStep" = "يجمع ztat هذه الحالات، لذا يمكنك تقليل الرموز المكررة. تظل أدوات تحكم النظام متاحة في مركز التحكم.";
 "guide.menuBarHelp.moveStep" = "بعد ظهور الرمز، اضغط باستمرار على ⌘ واسحبه إلى الجانب الأيمن من شريط القوائم.";
 "guide.menuBarHelp.openMenuBarSettings" = "فتح إعدادات شريط القوائم";
 "guide.menuBarHelp.openSystemSettings" = "فتح إعدادات النظام";
@@ -753,11 +753,9 @@
 "guide.states.title" = "تركيبات الحالة";
 "guide.states.description" = "نظرة سريعة على تركيبات شائعة للبطارية والشبكة ومستوى الصوت.";
 "guide.setup.title" = "اجعله كما تحب";
-"guide.setup.description" = "اختر ما تعرضه لوحة الحالة والإعدادات المسبقة التي تبقى في شريط القوائم. يمكنك تغيير ذلك في الإعدادات في أي وقت.";
+"guide.setup.description" = "اختر ما تعرضه لوحة الحالة. يمكنك تغيير ذلك في الإعدادات في أي وقت.";
 "guide.setup.panel.title" = "لوحة الحالة";
 "guide.setup.panel.description" = "الأقسام التي تظهر عند النقر على الأيقونة.";
-"guide.setup.menuBar.title" = "شريط القوائم";
-"guide.setup.menuBar.description" = "الإعدادات المسبقة التي تظهر بجانب الأيقونة الرئيسية.";
 "guide.state.charging" = "قيد الشحن + Wi-Fi";
 "guide.state.lowBattery" = "بطارية منخفضة + Wi-Fi";
 "guide.state.ethernet" = "مكتملة الشحن + Ethernet";

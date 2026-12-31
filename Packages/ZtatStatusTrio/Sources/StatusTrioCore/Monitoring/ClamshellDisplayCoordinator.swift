@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import os
 
+// ZTAT-PATCH: Rebrand logging subsystem to ztat (dev.ztat.app).
 private let clamshellDisplayLogger = Logger(
     subsystem: "dev.ztat.app",
     category: "SleepControl"

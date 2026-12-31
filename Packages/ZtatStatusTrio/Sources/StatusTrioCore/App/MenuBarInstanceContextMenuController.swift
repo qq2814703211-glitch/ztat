@@ -49,6 +49,7 @@ final class MenuBarInstanceContextMenuController: NSObject {
 
         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
            !version.isEmpty {
+            // ZTAT-PATCH: Rebrand version menu item to ztat.
             let versionItem = NSMenuItem(
                 title: "ztat v\(version)",
                 action: nil,

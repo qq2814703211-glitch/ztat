@@ -743,7 +743,7 @@
 "guide.menuBarHelp.overflowStep" = "メニューバーのオーバーフローボタン（二重矢印）をクリックすると、隠れているアイコンを表示できます。";
 "guide.menuBarHelp.menuBarSettingsStep" = "「システム設定 > メニューバー」を開き、Wi‑Fi、バッテリー、サウンドなど不要な項目を非表示にします。";
 "guide.menuBarHelp.controlCenterStep" = "「システム設定 > コントロールセンター」を開き、Wi‑Fi、バッテリー、サウンドなど不要な項目の「メニューバーに表示」をオフにします。";
-"guide.menuBarHelp.findztatStep" = "ztat はこれらの状態をまとめて表示するため、重複するアイコンを減らせます。システムの操作機能はコントロールセンターから引き続き利用できます。";
+"guide.menuBarHelp.findStatusTrioStep" = "ztat はこれらの状態をまとめて表示するため、重複するアイコンを減らせます。システムの操作機能はコントロールセンターから引き続き利用できます。";
 "guide.menuBarHelp.moveStep" = "アイコンが表示されたら、⌘ を押したままメニューバーの右側へドラッグします。";
 "guide.menuBarHelp.openMenuBarSettings" = "メニューバー設定を開く";
 "guide.menuBarHelp.openSystemSettings" = "システム設定を開く";
@@ -753,11 +753,9 @@
 "guide.states.title" = "状態の組み合わせ";
 "guide.states.description" = "よくあるバッテリー、ネットワーク、音量の組み合わせを確認できます。";
 "guide.setup.title" = "自分好みに設定";
-"guide.setup.description" = "ステータスパネルに表示する内容と、メニューバーに残すプリセットを選べます。あとから設定でいつでも変更できます。";
+"guide.setup.description" = "ステータスパネルに表示する内容を選べます。あとから設定でいつでも変更できます。";
 "guide.setup.panel.title" = "ステータスパネル";
 "guide.setup.panel.description" = "アイコンをクリックしたときに表示する項目。";
-"guide.setup.menuBar.title" = "メニューバー";
-"guide.setup.menuBar.description" = "メインアイコンの隣に表示するプリセット。";
 "guide.state.charging" = "充電中 + Wi-Fi";
 "guide.state.lowBattery" = "低バッテリー + Wi-Fi";
 "guide.state.ethernet" = "満充電 + Ethernet";

@@ -3,6 +3,7 @@ import OSLog
 import ServiceManagement
 import SwiftUI
 
+// ZTAT-PATCH: Rebrand logging subsystem to ztat (dev.ztat.app).
 private let launchAtLoginLogger = Logger(
     subsystem: "dev.ztat.app",
     category: "launchAtLogin"

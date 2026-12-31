@@ -6,6 +6,7 @@ import Foundation
 /// the summary's `DiskCapacitySample`. Cheap enough to read only while the
 /// detail page is visible; no polling is added.
 enum DiskCapacityReader {
+    // ZTAT-PATCH: Rebrand dispatch queue label to ztat namespace.
     private static let presentationQueue = DispatchQueue(
         label: "dev.ztat.app.disk-capacity-ui", qos: .utility
     )

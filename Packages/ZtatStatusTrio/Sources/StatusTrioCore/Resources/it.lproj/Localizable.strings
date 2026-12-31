@@ -743,7 +743,7 @@
 "guide.menuBarHelp.overflowStep" = "Fai clic sul pulsante di overflow della barra dei menu (le doppie frecce) per mostrare le icone nascoste.";
 "guide.menuBarHelp.menuBarSettingsStep" = "Apri Impostazioni di Sistema › Barra dei menu, poi nascondi gli elementi che non ti servono, come Wi‑Fi, Batteria o Suono.";
 "guide.menuBarHelp.controlCenterStep" = "Apri Impostazioni di Sistema › Centro di Controllo, poi disattiva “Mostra nella barra dei menu” per gli elementi che non ti servono, come Wi‑Fi, Batteria o Suono.";
-"guide.menuBarHelp.findztatStep" = "ztat riunisce questi stati, quindi puoi ridurre le icone duplicate. I controlli di sistema restano disponibili nel Centro di Controllo.";
+"guide.menuBarHelp.findStatusTrioStep" = "ztat riunisce questi stati, quindi puoi ridurre le icone duplicate. I controlli di sistema restano disponibili nel Centro di Controllo.";
 "guide.menuBarHelp.moveStep" = "Quando l’icona è visibile, tieni premuto ⌘ e trascinala sul lato destro della barra dei menu.";
 "guide.menuBarHelp.openMenuBarSettings" = "Apri impostazioni Barra dei menu";
 "guide.menuBarHelp.openSystemSettings" = "Apri Impostazioni di Sistema";
@@ -753,11 +753,9 @@
 "guide.states.title" = "Combinazioni di stato";
 "guide.states.description" = "Una panoramica rapida delle combinazioni più comuni di batteria, rete e volume.";
 "guide.setup.title" = "Rendilo tuo";
-"guide.setup.description" = "Scegli cosa mostra il pannello di stato e quali preset restano nella barra dei menu. Puoi modificarlo in Impostazioni in qualsiasi momento.";
+"guide.setup.description" = "Scegli cosa mostra il pannello di stato. Puoi modificarlo in Impostazioni in qualsiasi momento.";
 "guide.setup.panel.title" = "Pannello di stato";
 "guide.setup.panel.description" = "Sezioni mostrate quando fai clic sull’icona.";
-"guide.setup.menuBar.title" = "Barra dei menu";
-"guide.setup.menuBar.description" = "Preset mostrati accanto all’icona principale.";
 "guide.state.charging" = "In carica + Wi-Fi";
 "guide.state.lowBattery" = "Batteria scarica + Wi-Fi";
 "guide.state.ethernet" = "Carica + Ethernet";

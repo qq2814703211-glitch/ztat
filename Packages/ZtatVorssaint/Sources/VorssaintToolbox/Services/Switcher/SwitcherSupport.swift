@@ -2371,6 +2371,46 @@ enum SwitcherSupport {
         activatedPID == targetPID || activatedPID == sourcePID || activatedPID == ownPID || activatedMatchesTargetBundle
     }
 
+    /// Outcome of a close-confirmation read for one window the session asked
+    /// to close. Kept pure so the late-callback guards can be tested without
+    /// a window server.
+    enum SwitcherCloseConfirmationOutcome: Equatable {
+        /// Stale callback: session ended, route no longer interactive, tap in
+        /// recovery, generation changed, or the item was already released
+        /// from closing tracking. Must neither remove an entry nor advance
+        /// the pending commit.
+        case ignore
+        /// Keep the entry and release closing tracking so the pending commit
+        /// can advance (retry budget spent, or the item left the session).
+        case keepEntry
+        /// Schedule another confirmation read within the retry budget.
+        case retry
+        /// The window is gone: remove the entry from the session.
+        case removeEntry
+    }
+
+    /// ZTAT-PATCH: Decide a close-confirmation callback's outcome with the
+    /// interactive-route and still-closing guards upstream #5109 added, while
+    /// keeping the local bounded capture-timeout retry and keep-entry policy.
+    static func closeConfirmationOutcome(
+        sessionActive: Bool,
+        routeIsInteractive: Bool,
+        tapRecoveryPending: Bool,
+        generationMatches: Bool,
+        itemInSession: Bool,
+        itemStillClosing: Bool,
+        captureTimedOut: Bool,
+        attempt: Int,
+        windowStillPresent: Bool
+    ) -> SwitcherCloseConfirmationOutcome {
+        guard sessionActive, routeIsInteractive, !tapRecoveryPending,
+              generationMatches, itemStillClosing else { return .ignore }
+        guard itemInSession else { return .keepEntry }
+        if captureTimedOut { return attempt < 2 ? .retry : .keepEntry }
+        if windowStillPresent { return attempt < 2 ? .retry : .keepEntry }
+        return .removeEntry
+    }
+
     static func closeState(afterRemoving closedItemID: String,
                            itemIDs: [String],
                            selectedIndex: Int) -> SwitcherCloseState {

@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 
+// ZTAT-PATCH: Rebrand logging subsystem to ztat (dev.ztat.app).
 private let iconPresetLogger = Logger(
     subsystem: "dev.ztat.app",
     category: "app-icon-presets"

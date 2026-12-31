@@ -743,7 +743,7 @@
 "guide.menuBarHelp.overflowStep" = "点击菜单栏的溢出按钮（双箭头），查看被收起的图标。";
 "guide.menuBarHelp.menuBarSettingsStep" = "打开“系统设置 → 菜单栏”，隐藏不需要的菜单栏项目，例如 Wi-Fi、电池或声音。";
 "guide.menuBarHelp.controlCenterStep" = "打开“系统设置 → 控制中心”，关闭不需要的 Wi-Fi、电池或声音的菜单栏显示选项。";
-"guide.menuBarHelp.findztatStep" = "ztat 已集中显示这些状态，可以减少重复图标；系统控制功能仍可从控制中心使用。";
+"guide.menuBarHelp.findStatusTrioStep" = "ztat 已集中显示这些状态，可以减少重复图标；系统控制功能仍可从控制中心使用。";
 "guide.menuBarHelp.moveStep" = "图标出现后，按住 ⌘ 拖动到菜单栏右侧。";
 "guide.menuBarHelp.openMenuBarSettings" = "打开菜单栏设置";
 "guide.menuBarHelp.openSystemSettings" = "打开系统设置";
@@ -753,11 +753,9 @@
 "guide.states.title" = "状态组合一览";
 "guide.states.description" = "快速查看常见的电池、网络和音量组合。";
 "guide.setup.title" = "按你的习惯来";
-"guide.setup.description" = "选择状态面板显示哪些内容、菜单栏保留哪些预设。之后随时可以在设置里修改。";
+"guide.setup.description" = "选择状态面板显示哪些内容。之后随时可以在设置里修改。";
 "guide.setup.panel.title" = "状态面板";
 "guide.setup.panel.description" = "点击图标后显示的内容。";
-"guide.setup.menuBar.title" = "菜单栏";
-"guide.setup.menuBar.description" = "主图标旁边显示的预设项目。";
 "guide.state.charging" = "充电 + Wi-Fi";
 "guide.state.lowBattery" = "低电量 + Wi-Fi";
 "guide.state.ethernet" = "已充满 + 以太网";

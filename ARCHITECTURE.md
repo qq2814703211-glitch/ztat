@@ -41,7 +41,7 @@ Companion CLI: Packages/ZtatPowerGuard/Sources/ZtatPowerGuardCLI (ztat-hold) ─
 |---|---|---|---|
 | **主菜单栏图标与基础状态**（Wi-Fi/电池/音量/蓝牙/AirPods ANC/输入法/DDC外接音亮） | Vorssaint 品牌图标 + 基础电量/音频/输入法提示 | **替换为 `ZtatStatusTrio`**（三槽位自适应图标 + Liquid Glass 弹层 + 完整 AirPods/FreeBuds/DDC 控制） | **保留为 `ztat` 唯一主菜单栏图标** |
 | **硬件性能监控**（CPU/GPU/RAM/Disk/Net/Battery/Sensors/Fans/BT/Clock） | Vorssaint `.monitor` 组（8 项 + `SystemMonitor` + `FanControlHelper` + 15 个菜单栏指标项） | **完全替换为 `ZtatStats`**（纯 SPM 移植版 `exelban/stats`，9 大模块 + 14 种可视化控件 + Combined 模式） | **仅按用户开关在菜单栏显示 Stats 指标** |
-| **防休眠 / 合盖不休眠 / 熄屏挂机** | Vorssaint `KeepAwakeManager` + `LidDisplayDimmer` | **融合升级为 `ZtatPowerGuard`**（Vorssaint 安全底座 + BudHold 式一键远控保活、物理 0% 熄屏挂机、帧缓冲唤醒、实时诊断网格、日志与 `ztat-hold` CLI） | **无独立菜单栏图标**，内嵌于 `ztat` 统一面板「保活」页及顶栏快捷胶囊 |
+| **防休眠 / 合盖不休眠 / 熄屏挂机** | Vorssaint `KeepAwakeManager` + `LidDisplayDimmer` | **融合升级为 `ZtatPowerGuard`**（Vorssaint 安全底座 + BudHold 式一键远控保活、物理 0% 熄屏挂机（Blackout 仅控背光，不再发送自动用户活动；显式 `ztat-hold wake` 保留）、实时诊断网格、日志与 `ztat-hold` CLI） | **无独立菜单栏图标**，内嵌于 `ztat` 统一面板「保活」页及顶栏快捷胶囊 |
 | **逐应用音量混音 (>100%) / 音频优先级 / 麦克风静音 / Music 拦截** | Vorssaint `.sound` | **保留 `ZtatVorssaint`**（与 Status Trio 的系统音量互补） | 内嵌于统一面板「工具箱」页（静音徽标可选） |
 | **窗口布局 / App Switcher / Dock 预览与点击 / 防误退 `⌘Q`/`⌘W`** | Vorssaint `.windowsDock` | **保留 `ZtatVorssaint`** | 内嵌于统一面板「工具箱」页 |
 | **键鼠增强（平滑滚动/侧键/中键/SuperKey/文本片段/防抖）** | Vorssaint `.mouseKeyboard` | **保留 `ZtatVorssaint`** | 内嵌于统一面板「工具箱」页 |

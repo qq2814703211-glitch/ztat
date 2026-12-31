@@ -743,7 +743,7 @@
 "guide.menuBarHelp.overflowStep" = "Cliquez sur le bouton de débordement de la barre des menus (les doubles flèches) pour afficher les icônes masquées.";
 "guide.menuBarHelp.menuBarSettingsStep" = "Ouvrez Réglages Système › Barre des menus, puis masquez les éléments inutiles, comme Wi‑Fi, Batterie ou Son.";
 "guide.menuBarHelp.controlCenterStep" = "Ouvrez Réglages Système › Centre de contrôle, puis désactivez « Afficher dans la barre des menus » pour les éléments inutiles, comme Wi‑Fi, Batterie ou Son.";
-"guide.menuBarHelp.findztatStep" = "ztat regroupe ces états : vous pouvez donc réduire les icônes en double. Les réglages du système restent accessibles dans le Centre de contrôle.";
+"guide.menuBarHelp.findStatusTrioStep" = "ztat regroupe ces états : vous pouvez donc réduire les icônes en double. Les réglages du système restent accessibles dans le Centre de contrôle.";
 "guide.menuBarHelp.moveStep" = "Une fois l’icône visible, maintenez ⌘ enfoncée et faites-la glisser vers la droite de la barre des menus.";
 "guide.menuBarHelp.openMenuBarSettings" = "Ouvrir les réglages de la barre des menus";
 "guide.menuBarHelp.openSystemSettings" = "Ouvrir Réglages Système";
@@ -753,11 +753,9 @@
 "guide.states.title" = "Combinaisons d’états";
 "guide.states.description" = "Un aperçu rapide des combinaisons courantes de batterie, réseau et volume.";
 "guide.setup.title" = "À votre image";
-"guide.setup.description" = "Choisissez ce que le panneau d’état affiche et quels préréglages restent dans la barre des menus. Modifiable à tout moment dans Réglages.";
+"guide.setup.description" = "Choisissez ce que le panneau d’état affiche. Modifiable à tout moment dans Réglages.";
 "guide.setup.panel.title" = "Panneau d’état";
 "guide.setup.panel.description" = "Sections affichées lorsque vous cliquez sur l’icône.";
-"guide.setup.menuBar.title" = "Barre des menus";
-"guide.setup.menuBar.description" = "Préréglages affichés à côté de l’icône principale.";
 "guide.state.charging" = "En charge + Wi-Fi";
 "guide.state.lowBattery" = "Batterie faible + Wi-Fi";
 "guide.state.ethernet" = "Chargée + Ethernet";

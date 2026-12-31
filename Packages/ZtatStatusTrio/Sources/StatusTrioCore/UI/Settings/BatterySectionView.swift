@@ -71,7 +71,10 @@ struct BatterySectionView: View {
             noBatteryNoticeGroup
         }
         panelVisibilityGroup
-        chargeManagementGroup
+        // ZTAT-PATCH: Gate the native "Charging" group to macOS 26+ (upstream ee178cd7); ztat never enables the legacy SMC group below.
+        if ChargeLimitSystemVersionGate.showsNativeChargingGroup() {
+            chargeManagementGroup
+        }
         // ZTAT-PATCH: Power Modes are powered natively by ZtatPowerGuard's least-privilege pmset engine.
         powerModesGroup
         powerFlowGroup

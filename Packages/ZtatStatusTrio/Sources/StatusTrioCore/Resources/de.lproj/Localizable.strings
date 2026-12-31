@@ -743,7 +743,7 @@
 "guide.menuBarHelp.overflowStep" = "Klicke auf die Überlaufschaltfläche der Menüleiste (die Doppelpfeile), um ausgeblendete Symbole anzuzeigen.";
 "guide.menuBarHelp.menuBarSettingsStep" = "Öffne Systemeinstellungen › Menüleiste und blende nicht benötigte Menüleisteneinträge aus, etwa WLAN, Batterie oder Ton.";
 "guide.menuBarHelp.controlCenterStep" = "Öffne Systemeinstellungen › Kontrollzentrum und deaktiviere „In der Menüleiste anzeigen“ für nicht benötigte Einträge wie WLAN, Batterie oder Ton.";
-"guide.menuBarHelp.findztatStep" = "ztat bündelt diese Status, sodass du doppelte Symbole reduzieren kannst. Die Systembedienelemente bleiben im Kontrollzentrum verfügbar.";
+"guide.menuBarHelp.findStatusTrioStep" = "ztat bündelt diese Status, sodass du doppelte Symbole reduzieren kannst. Die Systembedienelemente bleiben im Kontrollzentrum verfügbar.";
 "guide.menuBarHelp.moveStep" = "Wenn das Symbol sichtbar ist, halte ⌘ gedrückt und ziehe es auf die rechte Seite der Menüleiste.";
 "guide.menuBarHelp.openMenuBarSettings" = "Menüleisteneinstellungen öffnen";
 "guide.menuBarHelp.openSystemSettings" = "Systemeinstellungen öffnen";
@@ -753,11 +753,9 @@
 "guide.states.title" = "Statuskombinationen";
 "guide.states.description" = "Ein schneller Überblick über häufige Kombinationen aus Batterie, Netzwerk und Lautstärke.";
 "guide.setup.title" = "Mach es zu deinem";
-"guide.setup.description" = "Lege fest, was das Statuspanel zeigt und welche Vorlagen in der Menüleiste bleiben. Du kannst das jederzeit in den Einstellungen ändern.";
+"guide.setup.description" = "Lege fest, was das Statuspanel zeigt. Du kannst das jederzeit in den Einstellungen ändern.";
 "guide.setup.panel.title" = "Statuspanel";
 "guide.setup.panel.description" = "Bereiche, die beim Klicken auf das Symbol erscheinen.";
-"guide.setup.menuBar.title" = "Menüleiste";
-"guide.setup.menuBar.description" = "Vorlagen, die neben dem Hauptsymbol erscheinen.";
 "guide.state.charging" = "Wird geladen + WLAN";
 "guide.state.lowBattery" = "Niedriger Batteriestand + WLAN";
 "guide.state.ethernet" = "Voll geladen + Ethernet";

@@ -2037,6 +2037,9 @@ final class AppSwitcher: ObservableObject {
         // the session that requested it may change its list or pending commit.
         guard sessionActive,
               routeLock.withLock({ sessionStartGeneration == generation }) else { return }
+        // ZTAT-PATCH: Only the live interactive route that still tracks this close may proceed (upstream #5109 guard).
+        guard routeLock.withLock({ routeHasInteractiveSession && !routeTapRecoveryPending && sessionStartGeneration == generation }),
+              closingItemIDs.contains(itemID) else { return }
         guard sessionItems.contains(where: { $0.id == itemID }) else {
             finishTrackingClose(itemID: itemID)
             return
@@ -2062,41 +2065,34 @@ final class AppSwitcher: ObservableObject {
     private func applyClosingConfirmation(itemID: String, windowID: CGWindowID, pid: pid_t,
                                           attempt: Int, generation: UInt64,
                                           refreshed: WindowEnumerator.WindowList) {
-        guard sessionActive,
-              routeLock.withLock({ sessionStartGeneration == generation }) else { return }
-        guard sessionItems.contains(where: { $0.id == itemID }) else {
-            finishTrackingClose(itemID: itemID)
-            return
+        // ZTAT-PATCH: A late confirmation must belong to the live interactive route that asked
+        // for the close, with the tap not in recovery and the item still marked closing;
+        // otherwise it may neither remove an entry nor advance the pending commit (#5109).
+        let route = routeLock.withLock {
+            (routeHasInteractiveSession, routeTapRecoveryPending, sessionStartGeneration == generation)
         }
-        guard !refreshed.captureTimedOut else {
-            // The confirmation walk never answered. That is not evidence the
-            // window closed, so the entry stays — but waiting forever would
-            // leave the pending commit stuck, so a timed-out read spends the
-            // same retry budget as a window that is still there. When the
-            // budget runs out the entry is restored and the commit released
-            // rather than left waiting for a read that may never answer.
-            guard attempt < 2 else {
+        let outcome = SwitcherSupport.closeConfirmationOutcome(
+            sessionActive: sessionActive,
+            routeIsInteractive: route.0,
+            tapRecoveryPending: route.1,
+            generationMatches: route.2,
+            itemInSession: sessionItems.contains(where: { $0.id == itemID }),
+            itemStillClosing: closingItemIDs.contains(itemID),
+            captureTimedOut: refreshed.captureTimedOut,
+            attempt: attempt,
+            windowStillPresent: refreshed.items.contains(where: { $0.windowID == windowID })
+        )
+        switch outcome {
+        case .ignore:
+            return
+        case .keepEntry:
+            if refreshed.captureTimedOut {
                 closeConfirmationLog.error("switcher close confirmation unavailable for pid \(pid, privacy: .public): window-server capture timed out after \(attempt, privacy: .public) retries; keeping the entry and releasing the pending commit")
-                finishTrackingClose(itemID: itemID)
-                return
             }
-            closeConfirmationLog.error("switcher close confirmation unavailable for pid \(pid, privacy: .public): window-server capture timed out; retry \(attempt + 1, privacy: .public) of 2")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                self?.finishClosingWindow(itemID: itemID,
-                                          windowID: windowID,
-                                          pid: pid,
-                                          attempt: attempt + 1,
-                                          generation: generation)
-            }
-            return
-        }
-        guard !refreshed.items.contains(where: { $0.windowID == windowID }) else {
-            // Still there after the retries: the app kept it, so it is a
-            // normal entry again and the release may raise it.
-            guard attempt < 2 else {
-                closingItemIDs.remove(itemID)
-                resumePendingCommitAfterClose()
-                return
+            finishTrackingClose(itemID: itemID)
+        case .retry:
+            if refreshed.captureTimedOut {
+                closeConfirmationLog.error("switcher close confirmation unavailable for pid \(pid, privacy: .public): window-server capture timed out; retry \(attempt + 1, privacy: .public) of 2")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.finishClosingWindow(itemID: itemID,
@@ -2105,10 +2101,9 @@ final class AppSwitcher: ObservableObject {
                                           attempt: attempt + 1,
                                           generation: generation)
             }
-            return
+        case .removeEntry:
+            applyClosedWindowRemoval(itemID: itemID, windowID: windowID)
         }
-
-        applyClosedWindowRemoval(itemID: itemID, windowID: windowID)
     }
 
     private func applyClosedWindowRemoval(itemID: String, windowID: CGWindowID) {

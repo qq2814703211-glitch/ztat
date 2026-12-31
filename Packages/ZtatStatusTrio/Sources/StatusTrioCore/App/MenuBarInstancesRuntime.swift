@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import OSLog
 
+// ZTAT-PATCH: Rebrand logging subsystem to ztat (dev.ztat.app).
 private let menuBarInstancesRuntimeLogger = Logger(
     subsystem: "dev.ztat.app",
     category: "menu-bar-instances"
@@ -766,6 +767,7 @@ final class MenuBarInstancesRuntime: NSObject {
             button.identifier = NSUserInterfaceItemIdentifier(Self.groupIdentifierPrefix + id.uuidString)
             if let group = menuBarGroups.group(id: id) {
                 let name = group.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                // ZTAT-PATCH: Rebrand default accessibility label to ztat.
                 button.setAccessibilityLabel(name.isEmpty ? "ztat" : name)
             }
             groupButtons[id] = button

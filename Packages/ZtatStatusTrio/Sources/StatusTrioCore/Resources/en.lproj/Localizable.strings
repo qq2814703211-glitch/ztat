@@ -742,7 +742,7 @@
 "guide.menuBarHelp.overflowStep" = "Click the menu bar overflow button (the double arrows) to see hidden icons.";
 "guide.menuBarHelp.menuBarSettingsStep" = "Open System Settings › Menu Bar, then hide menu bar items you don’t need, such as Wi-Fi, Battery, or Sound.";
 "guide.menuBarHelp.controlCenterStep" = "Open System Settings › Control Center, then turn off Show in Menu Bar for items you don’t need, such as Wi-Fi, Battery, or Sound.";
-"guide.menuBarHelp.findztatStep" = "ztat combines these statuses, so you can reduce duplicate icons. The system controls remain available in Control Center.";
+"guide.menuBarHelp.findStatusTrioStep" = "ztat combines these statuses, so you can reduce duplicate icons. The system controls remain available in Control Center.";
 "guide.menuBarHelp.moveStep" = "Once the icon is visible, hold ⌘ and drag it to the right side of the menu bar.";
 "guide.menuBarHelp.openMenuBarSettings" = "Open Menu Bar Settings";
 "guide.menuBarHelp.openSystemSettings" = "Open System Settings";
@@ -752,11 +752,9 @@
 "guide.states.title" = "State combinations";
 "guide.states.description" = "A quick look at common battery, network, and volume combinations.";
 "guide.setup.title" = "Make it yours";
-"guide.setup.description" = "Choose what the status panel shows and which presets stay in the menu bar. You can change this any time in Settings.";
+"guide.setup.description" = "Choose what the status panel shows. You can change this any time in Settings.";
 "guide.setup.panel.title" = "Status panel";
 "guide.setup.panel.description" = "Sections shown when you click the icon.";
-"guide.setup.menuBar.title" = "Menu bar";
-"guide.setup.menuBar.description" = "Presets shown next to the main icon.";
 "guide.state.charging" = "Charging + Wi-Fi";
 "guide.state.lowBattery" = "Low battery + Wi-Fi";
 "guide.state.ethernet" = "Charged + Ethernet";

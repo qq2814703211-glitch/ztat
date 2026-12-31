@@ -743,7 +743,7 @@
 "guide.menuBarHelp.overflowStep" = "Haz clic en el botón de desbordamiento de la barra de menús (las flechas dobles) para ver los iconos ocultos.";
 "guide.menuBarHelp.menuBarSettingsStep" = "Abre Ajustes del Sistema › Barra de menús y oculta los elementos que no necesites, como Wi‑Fi, Batería o Sonido.";
 "guide.menuBarHelp.controlCenterStep" = "Abre Ajustes del Sistema › Centro de control y desactiva «Mostrar en la barra de menús» para los elementos que no necesites, como Wi‑Fi, Batería o Sonido.";
-"guide.menuBarHelp.findztatStep" = "ztat reúne estos estados, así que puedes reducir iconos duplicados. Los controles del sistema siguen disponibles en el Centro de control.";
+"guide.menuBarHelp.findStatusTrioStep" = "ztat reúne estos estados, así que puedes reducir iconos duplicados. Los controles del sistema siguen disponibles en el Centro de control.";
 "guide.menuBarHelp.moveStep" = "Cuando aparezca el icono, mantén pulsada ⌘ y arrástralo al lado derecho de la barra de menús.";
 "guide.menuBarHelp.openMenuBarSettings" = "Abrir ajustes de la barra de menús";
 "guide.menuBarHelp.openSystemSettings" = "Abrir Ajustes del Sistema";
@@ -753,11 +753,9 @@
 "guide.states.title" = "Combinaciones de estado";
 "guide.states.description" = "Una vista rápida de combinaciones comunes de batería, red y volumen.";
 "guide.setup.title" = "Hazlo tuyo";
-"guide.setup.description" = "Elige qué muestra el panel de estado y qué presets permanecen en la barra de menú. Puedes cambiarlo en Ajustes cuando quieras.";
+"guide.setup.description" = "Elige qué muestra el panel de estado. Puedes cambiarlo en Ajustes cuando quieras.";
 "guide.setup.panel.title" = "Panel de estado";
 "guide.setup.panel.description" = "Secciones que aparecen al hacer clic en el icono.";
-"guide.setup.menuBar.title" = "Barra de menú";
-"guide.setup.menuBar.description" = "Presets que aparecen junto al icono principal.";
 "guide.state.charging" = "Cargando + Wi-Fi";
 "guide.state.lowBattery" = "Batería baja + Wi-Fi";
 "guide.state.ethernet" = "Cargado + Ethernet";

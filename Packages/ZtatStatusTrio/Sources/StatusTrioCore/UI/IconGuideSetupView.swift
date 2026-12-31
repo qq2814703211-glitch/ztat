@@ -1,12 +1,16 @@
 import SwiftUI
 
-/// The guide's last page: the two first-run choices users otherwise have to
+/// The guide's last page: the status-panel choices users otherwise have to
 /// hunt for in Settings.
 ///
-/// It deliberately writes through the same store setters the Settings panes
-/// use (`setPopupSection`, `updateMenuBarInstance`) instead of keeping a draft
-/// and applying it on Done. A tick here is a real setting, so leaving the guide
-/// with Done and leaving it any other way produce the same result.
+/// It deliberately writes through the same store setter the Settings panes
+/// use (`setPopupSection`) instead of keeping a draft and applying it on Done.
+/// A tick here is a real setting, so leaving the guide with Done and leaving it
+/// any other way produce the same result.
+///
+/// ZTAT-PATCH: The menu-bar preset card is omitted in ztat — the embedded host
+/// never constructs MenuBarInstancesRuntime, so a tick would write an enabled
+/// preset no runtime consumes (guide keeps panel sections and the single icon).
 struct IconGuideSetupView: View {
     @ObservedObject var settings: SettingsStore
     /// Only used to ask for Bluetooth authorization the same way the panel
@@ -25,18 +29,12 @@ struct IconGuideSetupView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            HStack(alignment: .top, spacing: 14) {
-                setupCard(
-                    title: .guideSetupPanelTitle,
-                    subtitle: .guideSetupPanelDescription,
-                    items: panelItems
-                )
-                setupCard(
-                    title: .guideSetupMenuBarTitle,
-                    subtitle: .guideSetupMenuBarDescription,
-                    items: menuBarItems
-                )
-            }
+            // ZTAT-PATCH: Only the panel card is offered; no menu-bar preset rows.
+            setupCard(
+                title: .guideSetupPanelTitle,
+                subtitle: .guideSetupPanelDescription,
+                items: panelItems
+            )
         }
     }
 
@@ -118,14 +116,6 @@ struct IconGuideSetupView: View {
                         .font(.callout)
                         .lineLimit(1)
                 }
-
-                // Menu-bar presets carry the same strip preview the Settings
-                // list shows, so the guide can be judged by appearance, not
-                // only names.
-                if let preview = item.previewInstance {
-                    Spacer(minLength: 4)
-                    MenuBarInstanceThumbnail(instance: preview, store: settings)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -157,36 +147,6 @@ struct IconGuideSetupView: View {
             )
         }
     }
-
-    private var menuBarItems: [IconGuideSetupItem] {
-        IconGuideSetupActions.orderedMenuBarPresets(settings: settings).map { preset in
-            IconGuideSetupItem(
-                id: "menuBar.\(preset.rawValue)",
-                title: localization.string(preset.titleKey),
-                symbol: nil,
-                previewInstance: IconGuideSetupActions.instance(
-                    for: preset,
-                    settings: settings
-                ) ?? preset.makeInstance(),
-                isOn: Binding(
-                    get: {
-                        IconGuideSetupActions.isMenuBarPresetEnabled(
-                            preset,
-                            settings: settings
-                        )
-                    },
-                    set: { enabled in
-                        IconGuideSetupActions.setMenuBarPreset(
-                            preset,
-                            enabled: enabled,
-                            settings: settings,
-                            localization: localization
-                        )
-                    }
-                )
-            )
-        }
-    }
 }
 
 /// The guide's writes, kept out of the view so they can be tested without
@@ -198,21 +158,6 @@ enum IconGuideSetupActions {
     /// Settings panel page does (including any reordering the user has done).
     static func orderedPanelSections(settings: SettingsStore) -> [PopupSection] {
         settings.popupSectionOrder
-    }
-
-    /// The menu-bar instance order, so the guide matches the menu-bar pane.
-    /// Presets that a newer build knows but this store has not seeded yet still
-    /// get a row, appended after the stored ones.
-    static func orderedMenuBarPresets(settings: SettingsStore) -> [MenuBarPreset] {
-        var seen = Set<MenuBarPreset>()
-        var presets: [MenuBarPreset] = []
-        for instance in settings.menuBarInstances.instances {
-            guard let preset = MenuBarPreset.preset(for: instance.presetID),
-                  seen.insert(preset).inserted else { continue }
-            presets.append(preset)
-        }
-        presets.append(contentsOf: MenuBarPreset.allCases.filter { !seen.contains($0) })
-        return presets
     }
 
     /// Returns whether the caller should ask for Bluetooth access, matching the
@@ -227,50 +172,11 @@ enum IconGuideSetupActions {
         settings.setPopupSection(section, enabled: enabled)
         return section == .bluetooth && enabled && !wasEnabled
     }
-
-    static func isMenuBarPresetEnabled(
-        _ preset: MenuBarPreset,
-        settings: SettingsStore
-    ) -> Bool {
-        instance(for: preset, settings: settings)?.isEnabled ?? false
-    }
-
-    /// Ticking a preset only flips its `isEnabled` flag, so the user's layout
-    /// and content for that instance survive. A missing preset (for example
-    /// after a settings import) is recreated from its template when ticked.
-    static func setMenuBarPreset(
-        _ preset: MenuBarPreset,
-        enabled: Bool,
-        settings: SettingsStore,
-        localization: Localization
-    ) {
-        if var instance = instance(for: preset, settings: settings) {
-            guard instance.isEnabled != enabled else { return }
-            instance.isEnabled = enabled
-            settings.updateMenuBarInstance(instance)
-        } else if enabled {
-            // Built-ins seed hidden, so a recreated preset starts disabled and
-            // this tick has to turn it on, not just insert it.
-            var instance = preset.makeBuiltIn(localization: localization)
-            instance.isEnabled = true
-            settings.updateMenuBarInstance(instance)
-        }
-    }
-
-    static func instance(
-        for preset: MenuBarPreset,
-        settings: SettingsStore
-    ) -> MenuBarInstance? {
-        settings.menuBarInstances.instances.first { $0.presetID == preset.rawValue }
-    }
 }
 
 private struct IconGuideSetupItem: Identifiable {
     let id: String
     let title: String
     var symbol: String? = nil
-    /// A menu-bar preset's strip, drawn with the same renderer and sample
-    /// readings as the Settings list.
-    var previewInstance: MenuBarInstance? = nil
     let isOn: Binding<Bool>
 }

@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 
+// ZTAT-PATCH: Rebrand logging subsystem to ztat (dev.ztat.app).
 private let presetLogger = Logger(
     subsystem: "dev.ztat.app",
     category: "menubar-presets"

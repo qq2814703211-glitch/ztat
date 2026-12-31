@@ -60,8 +60,6 @@ enum LocalizationKey: String, CaseIterable, Hashable, Sendable {
     case guideSetupDescription = "guide.setup.description"
     case guideSetupPanelTitle = "guide.setup.panel.title"
     case guideSetupPanelDescription = "guide.setup.panel.description"
-    case guideSetupMenuBarTitle = "guide.setup.menuBar.title"
-    case guideSetupMenuBarDescription = "guide.setup.menuBar.description"
     case onboardingAnalyticsTitle = "onboarding.analytics.title"
     case onboardingAnalyticsDescription = "onboarding.analytics.description"
     case onboardingAnalyticsToggle = "onboarding.analytics.toggle"

@@ -290,6 +290,7 @@ struct MenuBarInstancesSectionView: View {
 
     private func exportAllInstances() {
         guard !listModel.instances.isEmpty else { return }
+        // ZTAT-PATCH: Rebrand exported menu-bar instance document name to ztat.
         MenuBarInstanceTransferService.exportDocument(
             suggestedName: "ztat Menu Bar Instances.statustrio-instances.json",
             store: store,
