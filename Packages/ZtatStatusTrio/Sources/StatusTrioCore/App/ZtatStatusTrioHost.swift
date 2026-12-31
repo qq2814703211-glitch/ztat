@@ -126,12 +126,16 @@ public final class ZtatStatusTrioHost {
             (.audio, "speaker.wave.3.fill"),
             (.brightness, "sun.max.fill"),
             (.monitor, "gauge.with.dots.needle.bottom.50percent"),
+            // ZTAT-PATCH: New panes use the single existing sidebar; no duplicate Dock or icon host.
+            (.collection, "slider.horizontal.3"),
+            (.colors, "paintpalette"),
+            (.keepAwake, "square.grid.2x2.fill"),
             (.popover, "list.bullet.rectangle"),
             (.general, "slider.horizontal.3"),
         ]
         return ordered.map { section, symbol in
             ZtatStatusTrioSectionItem(
-                id: section.rawValue,
+                id: section == .keepAwake ? "quickActions" : section.rawValue,
                 title: section.title(localization),
                 symbolName: symbol
             )
@@ -142,7 +146,7 @@ public final class ZtatStatusTrioHost {
         guard let environment else {
             return AnyView(EmptyView())
         }
-        let section = SettingsView.Section(rawValue: sectionID) ?? .appIcon
+        let section = sectionID == "quickActions" ? SettingsView.Section.keepAwake : SettingsView.Section(rawValue: sectionID) ?? .appIcon
         return AnyView(
             LocalizedRootView(localization: environment.localization) {
                 SettingsView(

@@ -50,7 +50,8 @@ struct KeepAwakeDisplaySleepStrings {
 extension FeatureStrings {
     static func keepAwakeAutomation(_ language: AppLanguage) -> KeepAwakeAutomationStrings {
         switch language {
-        case .enUS: return .enUS
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS: return .enUS
         case .ptBR: return .ptBR
         case .tr: return .tr
         case .ru: return .ru
@@ -70,7 +71,8 @@ extension FeatureStrings {
 
     static func keepAwakeDisplaySleep(_ language: AppLanguage) -> KeepAwakeDisplaySleepStrings {
         switch language {
-        case .enUS: return .enUS
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS: return .enUS
         case .ptBR: return .ptBR
         case .tr: return .tr
         case .ru: return .ru

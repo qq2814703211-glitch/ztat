@@ -11,6 +11,7 @@
 // swiftlint:disable file_length
 
 import Cocoa
+import Carbon
 import ServiceManagement
 import UserNotifications
 // ZTAT-PATCH: Removed WebKit and WidgetKit imports; added ZtatCore for isolated bundle identifier
@@ -251,10 +252,11 @@ public class StatusBadgeView: NSStackView {
     private var status: Bool?
     private let ok: String
     private let notOk: String
+    private let minimumWidth: CGFloat
     private let labelField: NSTextField = LabelField("")
     
     public override var intrinsicContentSize: CGSize {
-        return CGSize(width: self.bounds.width, height: self.bounds.height)
+        return CGSize(width: max(self.minimumWidth, self.labelField.intrinsicContentSize.width + 8), height: self.bounds.height)
     }
     
     private var color: CGColor {
@@ -270,10 +272,11 @@ public class StatusBadgeView: NSStackView {
         return ""
     }
     
-    public init(frame: NSRect = NSRect(origin: .zero, size: NSSize(width: 50, height: 14)), _ status: Bool? = nil, ok: String = "UP", notOk: String = "DOWN") {
+    public init(frame: NSRect = NSRect(origin: .zero, size: NSSize(width: 50, height: 14)), _ status: Bool? = nil, ok: String = "Up", notOk: String = "Down") {
         self.status = status
         self.ok = ok
         self.notOk = notOk
+        self.minimumWidth = frame.width
         
         super.init(frame: frame)
         
@@ -301,6 +304,7 @@ public class StatusBadgeView: NSStackView {
         guard self.status != value else { return }
         self.status = value
         self.labelField.stringValue = self.label
+        self.invalidateIntrinsicContentSize()
         self.layer?.backgroundColor = self.color
     }
 }
@@ -378,30 +382,6 @@ public func separatorView(_ title: String, origin: NSPoint = NSPoint(x: 0, y: 0)
     ])
     
     return view
-}
-
-public func popupBadgeRow(_ view: NSView? = nil, title: String, status: Bool? = nil, ok: String = "UP", notOk: String = "DOWN") -> (LabelField, StatusBadgeView, NSView) {
-    let width = view?.frame.width ?? 0
-    let height: CGFloat = 22
-    let rowView: NSView = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-    
-    let labelWidth = title.widthOfString(usingFont: .systemFont(ofSize: 12, weight: .regular)) + 4
-    let labelView: LabelField = LabelField(frame: NSRect(x: isRTL ? width - labelWidth : 0, y: (height-16)/2, width: labelWidth, height: 16), title)
-    
-    let badgeView = StatusBadgeView(frame: NSRect(x: isRTL ? 0 : rowView.frame.width - 50, y: (height-14)/2, width: 50, height: 14), status, ok: ok, notOk: notOk)
-    badgeView.autoresizingMask = isRTL ? [.maxXMargin] : [.minXMargin]
-    
-    rowView.addSubview(labelView)
-    rowView.addSubview(badgeView)
-    
-    if let view = view as? NSStackView {
-        rowView.heightAnchor.constraint(equalToConstant: rowView.bounds.height).isActive = true
-        view.addArrangedSubview(rowView)
-    } else if let view {
-        view.addSubview(rowView)
-    }
-    
-    return (labelView, badgeView, rowView)
 }
 
 public func popupRow(_ view: NSView? = nil, title: String, value: String, multiline: Bool = false) -> (LabelField, ValueField, NSView) {
@@ -505,7 +485,72 @@ public func portalWithColorRow(_ v: NSStackView, color: NSColor, title: String) 
     return (colorView, valueView)
 }
 
-public func previewBadgeRow(_ view: NSStackView?, title: String, status: Bool? = nil) -> StatusBadgeView {
+public class PreviewHistoryControl: NSSegmentedControl {
+    private let key: String
+    private let readerKey: String
+    private let callback: (PreviewHistory?) -> Void
+    private var history: PreviewHistory?
+
+    public init(_ module: ModuleType, reader: AnyClass, callback: @escaping (PreviewHistory?) -> Void) {
+        self.key = "\(module.stringValue)_previewRange"
+        self.readerKey = "\(module.stringValue)@\(readerName(reader))"
+        self.callback = callback
+
+        super.init(frame: .zero)
+
+        let range = Store.shared.int(key: self.key, defaultValue: 0)
+        self.segmentCount = PreviewRanges.count
+        self.trackingMode = .selectOne
+        for (i, item) in PreviewRanges.enumerated() {
+            self.setLabel(localizedString(item.value), forSegment: i)
+            self.setTag(Int(item.key) ?? 0, forSegment: i)
+        }
+        if !self.selectSegment(withTag: range) { self.selectedSegment = 0 }
+        self.controlSize = .small
+        self.target = self
+        self.action = #selector(self.changeRange)
+        self.setContentHuggingPriority(.required, for: .horizontal)
+        self.setAccessibilityLabel(localizedString("Chart history"))
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        self.updateHistory()
+    }
+
+    @objc private func changeRange() {
+        Store.shared.set(key: self.key, value: self.selectedTag())
+        self.history = nil
+        self.updateHistory()
+        if self.history == nil { self.callback(nil) }
+    }
+
+    public func updateHistory(refresh: Bool = false) {
+        let hours = self.selectedTag()
+        guard hours > 0, self.window != nil, !self.isHiddenOrHasHiddenAncestor else { return }
+
+        let now = Date()
+        var history = PreviewHistory(hours: hours, now: now)
+        if self.history?.start == history.start {
+            if refresh { self.callback(self.history) }
+            return
+        }
+        if self.history == nil { self.callback(history) }
+        self.history = history
+        DB.shared.loadHistory(key: self.readerKey, from: history.start, to: now) { [weak self] buckets in
+            guard let self, self.history?.start == history.start else { return }
+            history.buckets = buckets
+            self.history = history
+            self.callback(history)
+        }
+    }
+}
+
+public func previewBadgeRow(_ view: NSStackView?, title: String, status: Bool? = nil, ok: String = "Up", notOk: String = "Down") -> StatusBadgeView {
     let row: NSStackView = NSStackView(frame: NSRect.zero)
     row.heightAnchor.constraint(equalToConstant: 22).isActive = true
     row.orientation = .horizontal
@@ -515,7 +560,7 @@ public func previewBadgeRow(_ view: NSStackView?, title: String, status: Bool? =
     let labelView: LabelField = LabelField(title)
     labelView.font = NSFont.systemFont(ofSize: 11, weight: .regular)
     
-    let badgeView = StatusBadgeView(status)
+    let badgeView = StatusBadgeView(status, ok: ok, notOk: notOk)
     
     row.addArrangedSubview(labelView)
     row.addArrangedSubview(NSView())
@@ -863,19 +908,19 @@ internal class WidgetLabelView: NSView {
     }
 }
 
-/// Ceiling for the convenience overload below.
-///
-/// `readDataToEndOfFile()` returns when the child closes stdout, which never
-/// happens if the child hangs. `diskutil` and `system_profiler` normally answer
-/// in well under a second; 30 s is far past any legitimate run and still ends
-/// the wait instead of parking the calling thread forever.
-private let defaultProcessTimeout: TimeInterval = 30
-
-public func process(path: String, arguments: [String]) -> String? {
-    process(path: path, arguments: arguments, environment: nil, timeout: defaultProcessTimeout)
+// ZTAT-PATCH: Retain bounded callers even with the shared process reader.
+public func process(path: String, arguments: [String], environment: [String: String]? = nil, timeout: TimeInterval? = 30) -> String? {
+    guard let data = processData(path: path, arguments: arguments, environment: environment, timeout: timeout) else { return nil }
+    return String(data: data, encoding: .utf8)
 }
 
-public func process(path: String, arguments: [String], environment: [String: String]? = nil, timeout: TimeInterval) -> String? {
+public func processList(path: String, arguments: [String], environment: [String: String]? = nil, timeout: TimeInterval? = 30) -> String? {
+    guard let data = processData(path: path, arguments: arguments, environment: environment, timeout: timeout) else { return nil }
+    // swiftlint:disable:next optional_data_string_conversion
+    return String(decoding: data, as: UTF8.self)
+}
+
+private func processData(path: String, arguments: [String], environment: [String: String]?, timeout: TimeInterval?) -> Data? {
     let task = Process()
     task.executableURL = URL(fileURLWithPath: path)
     task.arguments = arguments
@@ -883,38 +928,38 @@ public func process(path: String, arguments: [String], environment: [String: Str
         task.environment = environment
     }
     
-    let inputPipe = Pipe()
     let outputPipe = Pipe()
-    let errorPipe = Pipe()
-    task.standardInput = inputPipe
+    task.standardInput = FileHandle.nullDevice
     task.standardOutput = outputPipe
-    task.standardError = errorPipe
+    task.standardError = FileHandle.nullDevice
     
-    let exited = DispatchGroup()
-    exited.enter()
-    task.terminationHandler = { _ in exited.leave() }
+    let exited = DispatchSemaphore(value: 0)
+    if timeout != nil {
+        task.terminationHandler = { _ in exited.signal() }
+    }
     
     do {
         try task.run()
     } catch let err {
-        task.terminationHandler = nil
-        exited.leave()
+        outputPipe.fileHandleForReading.closeFile()
+        outputPipe.fileHandleForWriting.closeFile()
         debug("\(path): \(err.localizedDescription)")
         return nil
     }
     
-    var outputData = Data()
-    let drained = DispatchGroup()
-    drained.enter()
-    DispatchQueue.global(qos: .utility).async {
-        outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        drained.leave()
+    func readOutput() -> Data? {
+        defer { outputPipe.fileHandleForReading.closeFile() }
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        return data.isEmpty ? nil : data
     }
-    drained.enter()
-    DispatchQueue.global(qos: .utility).async {
-        _ = errorPipe.fileHandleForReading.readDataToEndOfFile()
-        drained.leave()
+
+    guard let timeout else { return readOutput() }
+
+    var outputData: Data?
+    let drain = DispatchWorkItem {
+        outputData = readOutput()
     }
+    DispatchQueue.global().async(execute: drain)
     
     var timedOut = false
     if exited.wait(timeout: .now() + timeout) == .timedOut {
@@ -926,30 +971,19 @@ public func process(path: String, arguments: [String], environment: [String: Str
         }
     }
     
-    inputPipe.fileHandleForWriting.closeFile()
-    guard drained.wait(timeout: .now() + 2) == .success else {
-        // The drain blocks may still be parked in `readDataToEndOfFile()`. Closing
-        // the read ends is what releases them; returning without doing so leaks
-        // two global-queue threads per occurrence, and enough of those exhaust
-        // libdispatch's thread pool (the shipped build froze with 90 threads
-        // blocked on child-process waits).
+    guard drain.wait(timeout: .now() + 2) == .success else {
+        // ZTAT-PATCH: A child may leave a descendant holding the pipe open.
         try? outputPipe.fileHandleForReading.close()
-        try? errorPipe.fileHandleForReading.close()
         error("\(path) did not exit within \(Int(timeout))s and could not be killed")
         return nil
     }
-    outputPipe.fileHandleForReading.closeFile()
-    errorPipe.fileHandleForReading.closeFile()
     
     if timedOut {
         error("\(path) did not exit within \(Int(timeout))s, terminated")
         return nil
     }
     
-    let output = String(data: outputData, encoding: .utf8)
-    guard let output, !output.isEmpty else { return nil }
-    
-    return output
+    return outputData
 }
 
 public class SettingsContainerView: NSStackView {
@@ -1000,9 +1034,6 @@ public class SMCHelper {
         completion(true)
     }
 
-    public func uninstall(confirmRemoval: @escaping () -> Bool, silent: Bool = false, completion: @escaping (Bool) -> Void = { _ in }) {
-        completion(true)
-    }
 }
 
 internal func grayscaleImage(_ image: NSImage) -> NSImage? {
@@ -1178,7 +1209,7 @@ public class PreferencesSection: NSStackView {
     private let container: NSStackView = NSStackView()
     private var subtitleField: NSTextField?
     
-    public init(title: String = "", subtitle: String = "", id: String? = nil, _ components: [NSView] = []) {
+    public init(title: String = "", subtitle: String = "", accessory: NSView? = nil, id: String? = nil, _ components: [NSView] = []) {
         super.init(frame: .zero)
         
         self.orientation = .vertical
@@ -1188,8 +1219,8 @@ public class PreferencesSection: NSStackView {
             self.identifier = NSUserInterfaceItemIdentifier(id)
         }
         
-        if !title.isEmpty || !subtitle.isEmpty {
-            self.addHeader(title: title, subtitle: subtitle)
+        if !title.isEmpty || !subtitle.isEmpty || accessory != nil {
+            self.addHeader(title: title, subtitle: subtitle, accessory: accessory)
         }
         
         self.container.orientation = .vertical
@@ -1219,7 +1250,7 @@ public class PreferencesSection: NSStackView {
         self.container.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.025).cgColor
     }
     
-    private func addHeader(title: String, subtitle: String) {
+    private func addHeader(title: String, subtitle: String, accessory: NSView?) {
         let view = NSStackView()
         view.heightAnchor.constraint(equalToConstant: 26).isActive = true
         
@@ -1240,6 +1271,9 @@ public class PreferencesSection: NSStackView {
         view.addArrangedSubview(firstField)
         view.addArrangedSubview(NSView())
         view.addArrangedSubview(secondField)
+        if let accessory {
+            view.addArrangedSubview(accessory)
+        }
         
         self.addArrangedSubview(view)
     }
@@ -1979,16 +2013,11 @@ public class SeparatorView: NSStackView {
         self.spacing = Constants.Popup.margins
         self.translatesAutoresizingMaskIntoConstraints = false
         
-        let labelView: NSTextField = NSTextField(labelWithString: "")
+        let labelView: NSTextField = NSTextField(labelWithString: label)
         labelView.alignment = .center
-        labelView.isBezeled = false
-        labelView.isEditable = false
-        labelView.drawsBackground = false
-        labelView.attributedStringValue = NSAttributedString(string: label.uppercased(), attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
-            .foregroundColor: NSColor.tertiaryLabelColor,
-            .kern: 1.0
-        ])
+        labelView.font = .systemFont(ofSize: 11)
+        labelView.textColor = .secondaryLabelColor
+        labelView.alphaValue = 0.65
         labelView.setContentHuggingPriority(.required, for: .horizontal)
         labelView.setContentCompressionResistancePriority(.required, for: .horizontal)
         
@@ -2064,6 +2093,126 @@ public struct UserContext {
             }
         }
         return CFPreferencesCopyAppValue("NSStatusItem Visible FocusModes" as CFString, "com.apple.controlcenter" as CFString) as? Bool ?? false
+    }
+}
+
+internal struct PopupHotKey: Hashable {
+    let keyCode: UInt32
+    let modifiers: UInt32
+
+    private static let modifierFlags: [UInt16: Int] = [59: controlKey, 60: shiftKey, 55: cmdKey, 58: optionKey]
+    private static let functionKeys: Set<Int> = [
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+        kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20
+    ]
+
+    init?(_ binding: [UInt16]) {
+        guard let key = binding.last, key < 128, !(54...63).contains(key) else { return nil }
+
+        var flags = 0
+        for code in binding.dropLast() {
+            guard let flag = Self.modifierFlags[code], flags & flag == 0 else { return nil }
+            flags |= flag
+        }
+        guard flags & (controlKey | cmdKey | optionKey) != 0 || Self.functionKeys.contains(Int(key)) else { return nil }
+
+        self.keyCode = UInt32(key)
+        self.modifiers = UInt32(flags)
+    }
+}
+
+public final class PopupHotKeys {
+    // ZTAT-PATCH: Distinct from the host and island Carbon handlers.
+    private static let signature: OSType = 0x5A537450 // ZStP
+    private let modules: [Module]
+    private var handler: EventHandlerRef?
+    private var hotKeys: [EventHotKeyRef] = []
+    private var recording: Bool = false
+
+    public init(modules: [Module]) {
+        self.modules = modules
+
+        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            var id = EventHotKeyID()
+            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            guard let context, status == noErr, id.signature == PopupHotKeys.signature else { return OSStatus(eventNotHandledErr) }
+
+            Unmanaged<PopupHotKeys>.fromOpaque(context).takeUnretainedValue().togglePopup(id.id)
+            return noErr
+        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &self.handler)
+        guard status == noErr else {
+            error("Failed to install popup hot key handler: \(status)")
+            return
+        }
+
+        NotificationCenter.default.addObserver(self, selector: #selector(self.moduleChanged), name: .toggleModule, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(self.moduleChanged), name: .toggleWidget, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(self.moduleChanged), name: .pause, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(self.recordingChanged), name: KeyboardShartcutView.recordingChanged, object: nil)
+        self.refresh()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        self.unregister()
+        if let handler = self.handler {
+            RemoveEventHandler(handler)
+        }
+    }
+
+    @objc private func moduleChanged() {
+        DispatchQueue.main.async { [weak self] in
+            self?.refresh()
+        }
+    }
+
+    @objc private func recordingChanged(_ notification: Notification) {
+        guard let recording = notification.object as? Bool else { return }
+        self.recording = recording
+        self.refresh()
+    }
+
+    private func unregister() {
+        self.hotKeys.forEach { UnregisterEventHotKey($0) }
+        self.hotKeys.removeAll()
+    }
+
+    // ZTAT-PATCH: The unified settings switch can bypass upstream toggleModule.
+    public func refresh() {
+        self.unregister()
+        guard self.handler != nil, !self.recording else { return }
+
+        var registered: Set<PopupHotKey> = []
+        for module in self.modules where module.enabled {
+            guard let shortcut = PopupHotKey(module.popupKeyboardShortcut),
+                  module.menuBar.widgets.contains(where: { $0.isActive }),
+                  registered.insert(shortcut).inserted else { continue }
+
+            let id = EventHotKeyID(signature: Self.signature, id: UInt32(module.moduleType.rawValue))
+            var hotKey: EventHotKeyRef?
+            let status = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &hotKey)
+            guard status == noErr, let hotKey else {
+                error("Failed to register \(module.name) popup hot key: \(status)")
+                continue
+            }
+            self.hotKeys.append(hotKey)
+        }
+    }
+
+    private func togglePopup(_ id: UInt32) {
+        guard let module = self.modules.first(where: { $0.enabled && $0.moduleType.rawValue == Int(id) }),
+              let widget = module.menuBar.widgets.first(where: { $0.isActive }),
+              let window = widget.item.window else { return }
+
+        NotificationCenter.default.post(name: .togglePopup, object: nil, userInfo: [
+            "module": module.name,
+            "widget": widget.type,
+            // ZTAT-PATCH: Anchor the unified Vitals popover on keyboard activation.
+            "window": window,
+            "origin": window.frame.origin,
+            "center": window.frame.width/2
+        ])
     }
 }
 

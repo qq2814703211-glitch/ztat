@@ -56,10 +56,24 @@ struct NetworkStatusView: View {
                         subtitle
                     }
                     Spacer()
+
+                    // The chevron is the row's own affordance: it opens the
+                    // same page as the row text, so it lives inside this
+                    // button like the battery row's chevron instead of being
+                    // a second hover target for one action.
+                    if showsDisclosureChevron {
+                        PanelActionGlyph(
+                            systemName: "chevron.right",
+                            font: .caption.weight(.semibold),
+                            size: PanelSummaryActionMetrics.actionSlot
+                        )
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    }
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.panelHover)
             .accessibilityLabel(state.accessibilityLabel)
             .accessibilityValue(state.accessibilityValue)
 
@@ -67,28 +81,12 @@ struct NetworkStatusView: View {
                 powerToggle
             }
 
-            // The row already opens the page from its text; the chevron is its
-            // visual affordance. It stays a sibling so the power control can sit
-            // between the row content and it.
-            if showsDisclosureChevron {
-                Button(action: { activateRow() }) {
-                    PanelActionGlyph(
-                        systemName: "chevron.right",
-                        font: .caption.weight(.semibold),
-                        size: PanelSummaryActionMetrics.actionSlot
-                    )
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            }
-
             if state.showsSettings {
                 Button(action: isWired ? onOpenNetworkSettings : onOpenWiFiSettings) {
                     PanelActionGlyph(systemName: "gearshape", size: PanelSummaryActionMetrics.actionSlot)
                 }
                 .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                .buttonStyle(.panelHover)
                 .foregroundStyle(.secondary)
                 .help(localization.string(isWired ? .ethernetActionOpenSettings : .wifiActionOpenSettings))
                 .accessibilityLabel(
@@ -123,7 +121,7 @@ struct NetworkStatusView: View {
         } label: {
             PanelActionGlyph(systemName: "power", size: PanelSummaryActionMetrics.actionSlot)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.panelHover)
         .foregroundStyle(wifiPowerIsOn ? Color.accentColor : Color.secondary)
         .disabled(!wifiPowerCanSet)
         .help(

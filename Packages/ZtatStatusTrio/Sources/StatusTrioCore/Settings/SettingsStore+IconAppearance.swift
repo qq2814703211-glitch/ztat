@@ -85,6 +85,11 @@ extension SettingsStore {
             appearance.airPodsSingleArcColor = ring.10
             return appearance
         }
+        .combineLatest($ringShape) { appearance, shape in
+            var updated = appearance
+            updated.iconShape = shape
+            return updated
+        }
         .removeDuplicates()
         .eraseToAnyPublisher()
     }
@@ -155,7 +160,12 @@ extension SettingsStore {
                 $showsWiFiIconForTemporaryConnection,
                 $showsWiFiIconForInternetSharing
             ),
-            Publishers.CombineLatest($connectionCenterSource, $prioritizesNetworkErrors)
+            Publishers.CombineLatest4(
+                $connectionCenterSource,
+                $prioritizesNetworkErrors,
+                $connectionCenterMetric,
+                $connectionCenterCustomIcon
+            )
         )
         .map { pair in
             ConnectionIconOptions(
@@ -164,6 +174,8 @@ extension SettingsStore {
                 showsWiFiIconForTemporaryConnection: pair.0.2,
                 showsWiFiIconForInternetSharing: pair.0.3,
                 centerSource: pair.1.0,
+                centerMetric: pair.1.2,
+                centerCustomIcon: pair.1.3,
                 prioritizesNetworkErrors: pair.1.1,
                 wifiScale: 1.0
             )
@@ -191,7 +203,7 @@ extension SettingsStore {
                 usesVolumeColor: values.1,
                 networkIconSymbolOverride: values.2,
                 iconChoice: BluetoothAudioIconChoice.persisted(choiceRawValue) { symbol in
-                    NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil
+                    SymbolFallback.isAvailable(symbol)
                 },
                 volumeColorRole: volumeColorRole
             )
@@ -253,6 +265,8 @@ private struct IconAppearanceGroups {
             showsWiFiIconForTemporaryConnection: connection.showsWiFiIconForTemporaryConnection,
             showsWiFiIconForInternetSharing: connection.showsWiFiIconForInternetSharing,
             centerSource: connection.centerSource,
+            centerMetric: connection.centerMetric,
+            centerCustomIcon: connection.centerCustomIcon,
             prioritizesNetworkErrors: connection.prioritizesNetworkErrors,
             wifiScale: centerScale
         )

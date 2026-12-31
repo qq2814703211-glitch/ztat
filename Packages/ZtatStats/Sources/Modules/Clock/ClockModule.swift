@@ -59,8 +59,8 @@ public struct Clock_t: Codable {
         set { Store.shared.set(key: "clock_\(self.id)_popupState", value: newValue) }
     }
     
-    public func formatted() -> String {
-        Clock_t.formatter(format: self.format, tz: self.tz, calendarKey: self.calendar).string(from: self.value ?? Date())
+    public func formatted(_ format: String? = nil) -> String {
+        Clock_t.formatter(format: format ?? self.format, tz: self.tz, calendarKey: self.calendar).string(from: self.value ?? Date())
     }
     
     private static let formattersQueue = DispatchQueue(label: "dev.ztat.stats.Clock.formatters")
@@ -128,6 +128,7 @@ public class Clock: Module {
         )
         guard self.available else { return }
         
+        self.migrateWidgetOrder()
         self.reader = ClockReader(.clock) { [weak self] value in
             self?.callback(value)
         }
@@ -141,6 +142,20 @@ public class Clock: Module {
         self.setReaders([self.reader])
     }
     
+    private func migrateWidgetOrder() {
+        let migratedKey = "\(self.name)_stackOrderMigrated"
+        guard Store.shared.exist(key: "\(self.name)_list"), !Store.shared.bool(key: migratedKey, defaultValue: false) else { return }
+
+        for clock in Clock.list {
+            let index = Store.shared.int(key: "stack_\(clock.name)_index", defaultValue: -1)
+            let key = "stack_\(clock.id)_index"
+            if index != -1 && !Store.shared.exist(key: key) {
+                Store.shared.set(key: key, value: index)
+            }
+        }
+        Store.shared.set(key: migratedKey, value: true)
+    }
+
     private func callback(_ value: Date?) {
         guard let value else { return }
         
@@ -150,7 +165,7 @@ public class Clock: Module {
         for (i, c) in clocks.enumerated() {
             clocks[i].value = value
             if c.enabled {
-                widgetList.append(Stack_t(key: c.name, value: clocks[i].formatted()))
+                widgetList.append(Stack_t(key: c.id, value: clocks[i].formatted(), label: c.name))
             }
         }
         // ZTAT-PATCH: Report concise live clock badge to ZtatStatsHost
@@ -166,6 +181,10 @@ public class Clock: Module {
         self.menuBar.widgets.filter{ $0.isActive }.forEach { (w: SWidget) in
             switch w.item {
             case let widget as StackWidget: widget.setValues(widgetList)
+            case let widget as DateWidget:
+                let clock = Clock.dateClock(from: clocks)
+                let weekday = clock.formatted("EEE").localizedUppercase.trimmingCharacters(in: .punctuationCharacters)
+                widget.setValue(day: clock.formatted("d"), weekday: weekday)
             default: break
             }
         }
@@ -177,6 +196,10 @@ extension Clock {
     static let localID: String = UUID().uuidString
     static var local: Clock_t {
         Clock_t(id: Clock.localID, name: localizedString("Local time"), format: "yyyy-MM-dd HH:mm:ss", tz: "local")
+    }
+    static func dateClock(from clocks: [Clock_t]) -> Clock_t {
+        let id = Store.shared.string(key: "\(ModuleType.clock.stringValue)_dateClock", defaultValue: "")
+        return clocks.first(where: { $0.id == id }) ?? clocks.first ?? Clock.local
     }
     static func calendar(from key: String) -> Calendar {
         if let calendar = NSCalendar(calendarIdentifier: NSCalendar.Identifier(key)) {

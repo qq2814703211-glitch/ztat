@@ -26,6 +26,9 @@ struct HardwareDetailView: View {
     /// Opens the system Activity Monitor from the header shortcut. Injectable so
     /// tests can observe the tap without launching the app.
     var openActivityMonitor: () -> Void = { ActivityMonitorShortcut.open() }
+    /// The instance deep-link mode hides the back/title row; the page is the
+    /// only surface and is dismissed by closing the menu-bar panel.
+    var showsHeader: Bool = true
 
     @EnvironmentObject private var localization: Localization
     @StateObject private var history: HardwareDetailHistoryStore
@@ -40,7 +43,8 @@ struct HardwareDetailView: View {
          networkChartFixedScale: Bool = false,
          historyWindowSeconds: TimeInterval = HardwareDetailHistoryStore.window,
          previewHistory: [HardwareDetailHistoryPoint]? = nil,
-         openActivityMonitor: @escaping () -> Void = { ActivityMonitorShortcut.open() }) {
+         openActivityMonitor: @escaping () -> Void = { ActivityMonitorShortcut.open() },
+         showsHeader: Bool = true) {
         self.kind = kind
         _hardware = ObservedObject(wrappedValue: hardware)
         self.onBack = onBack
@@ -53,20 +57,23 @@ struct HardwareDetailView: View {
         self.historyWindowSeconds = historyWindowSeconds
         self.previewHistory = previewHistory
         self.openActivityMonitor = openActivityMonitor
+        self.showsHeader = showsHeader
         _history = StateObject(wrappedValue: HardwareDetailHistoryStore(seriesCount: kind.historySeriesCount,
                                                                         seeded: previewHistory,
                                                                         historyWindow: historyWindowSeconds))
     }
 
-    private var snapshot: HardwareMetricsSnapshot { hardware.snapshot }
+    private var snapshot: HardwareMetricsSnapshot { hardware.panelSnapshot }
     private var now: Date { Date() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            NavigationBackRow(accessibilityLabel: localization.string(.hardwareDetailBack),
-                              title: localization.string(kind.titleKey),
-                              action: onBack) {
-                activityMonitorButton
+            if showsHeader {
+                NavigationBackRow(accessibilityLabel: localization.string(.hardwareDetailBack),
+                                  title: localization.string(kind.titleKey),
+                                  action: onBack) {
+                    activityMonitorButton
+                }
             }
             content
             if let topApps, let metric = kind.topAppMetric {
@@ -74,7 +81,7 @@ struct HardwareDetailView: View {
             }
         }
         .onAppear {
-            guard previewHistory == nil else { return }
+            guard previewHistory == nil, kind.hasTrendChart else { return }
             history.start(observable: hardware,
                           timestamp: kind.sampleDate,
                           values: kind.sampleValues,
@@ -92,7 +99,7 @@ struct HardwareDetailView: View {
                 .foregroundStyle(.secondary)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.panelHover)
         .help(localization.string(.hardwareDetailOpenActivityMonitor))
         .accessibilityLabel(localization.string(.hardwareDetailOpenActivityMonitor))
     }
@@ -113,7 +120,7 @@ struct HardwareDetailView: View {
 
     private var cpuContent: some View {
         let detail = snapshot.cpuDetail
-        let usage = detail?.usage ?? snapshot[.cpuUsage].value
+        let usage = snapshot[.cpuUsage].value ?? detail?.usage
         let temperature = snapshot[.cpuTemperature].value
         return VStack(alignment: .leading, spacing: 12) {
             HardwareDetailCard {
@@ -130,6 +137,10 @@ struct HardwareDetailView: View {
                     HStack(spacing: 0) {
                         topMetric(localization.string(.hardwareDetailTemperature),
                                   HardwareDetailFormat.temperature(temperature))
+                        verticalDivider
+                        topMetric(localization.string(.hardwareMonitorHottestCPU),
+                                  HardwareDetailFormat.temperature(
+                                    snapshot[.cpuTemperature].metadata.hottest))
                         verticalDivider
                         topMetric(localization.string(.hardwareDetailLogicalCores),
                                   HardwareDetailFormat.integer(detail?.coreCount))
@@ -172,7 +183,7 @@ struct HardwareDetailView: View {
                 title: localization.string(.hardwareDetailSuperCores),
                 average: detail?.groupUsage?.superAverage,
                 count: topology.superCoreCount,
-                frequency: nil,
+                frequency: detail?.frequency?.superGHz,
                 tint: HardwareCPUCorePalette.superCore))
         }
         if topology.performanceCoreCount > 0 {
@@ -264,7 +275,7 @@ struct HardwareDetailView: View {
 
     private var gpuContent: some View {
         let detail = snapshot.gpuDetail
-        let usage = detail?.usage ?? snapshot[.gpuUsage].value
+        let usage = snapshot[.gpuUsage].value ?? detail?.usage
         let temperature = snapshot[.gpuTemperature].value
         return VStack(alignment: .leading, spacing: 12) {
             HardwareDetailCard {
@@ -281,6 +292,10 @@ struct HardwareDetailView: View {
                     HStack(spacing: 0) {
                         topMetric(localization.string(.hardwareDetailTemperature),
                                   HardwareDetailFormat.temperature(temperature))
+                        verticalDivider
+                        topMetric(localization.string(.hardwareMonitorHottestGPU),
+                                  HardwareDetailFormat.temperature(
+                                    snapshot[.gpuTemperature].metadata.hottest))
                         verticalDivider
                         topMetric(localization.string(.hardwareDetailDevice),
                                   detail?.deviceName ?? snapshot[.gpuUsage].sensorLabel ?? HardwareDetailFormat.dash)
@@ -309,7 +324,7 @@ struct HardwareDetailView: View {
 
     private var memoryContent: some View {
         let detail = snapshot.memoryDetail
-        let percent = detail?.percent ?? snapshot[.memoryUsage].value
+        let percent = snapshot[.memoryUsage].value ?? detail?.percent
         return VStack(alignment: .leading, spacing: 12) {
             HardwareDetailCard {
                 VStack(alignment: .leading, spacing: 8) {
@@ -323,8 +338,12 @@ struct HardwareDetailView: View {
                     }
                     HardwareDetailProgressBar(fraction: (percent ?? 0) / 100, tint: accentColor)
                     HStack(spacing: 0) {
+                        // Prefer the live sample so "Used" cannot disagree with
+                        // the percentage above while a restored payload is shown.
+                        let liveUsedBytes = snapshot[.memoryUsedBytes].value
+                            .flatMap { $0 >= 0 ? UInt64($0) : nil }
                         topMetric(localization.string(.hardwareDetailUsed),
-                                  HardwareDetailFormat.memoryBytes(detail?.usedBytes))
+                                  HardwareDetailFormat.memoryBytes(liveUsedBytes ?? detail?.usedBytes))
                         verticalDivider
                         topMetric(localization.string(.hardwareDetailTotal),
                                   HardwareDetailFormat.memoryBytes(detail?.totalBytes))
@@ -347,27 +366,31 @@ struct HardwareDetailView: View {
                                       value: HardwareDetailFormat.memoryBytes(detail?.swapUsedBytes))
                     divider
                     HardwareDetailRow(label: localization.string(.hardwareDetailPressure),
-                                      value: pressureText(detail?.pressure))
+                                      value: pressureText(detail?.pressure,
+                                                          percent: snapshot.memoryPressure?.percent))
                 }
             }
         }
     }
 
-    private func pressureText(_ pressure: MemoryPressureLevel?) -> String {
+    private func pressureText(_ pressure: MemoryPressureLevel?, percent: Int?) -> String {
+        let status: String
         switch pressure {
-        case .normal: return localization.string(.hardwareDetailPressureNormal)
-        case .warning: return localization.string(.hardwareDetailPressureWarning)
-        case .critical: return localization.string(.hardwareDetailPressureCritical)
+        case .normal: status = localization.string(.hardwareDetailPressureNormal)
+        case .warning: status = localization.string(.hardwareDetailPressureWarning)
+        case .critical: status = localization.string(.hardwareDetailPressureCritical)
         case .unknown, .none: return HardwareDetailFormat.dash
         }
+        guard let percent else { return status }
+        return localization.format(.hardwareDetailPressureValue, status, percent)
     }
 
     // MARK: - Network
 
     private var networkContent: some View {
         let detail = snapshot.networkDetail
-        let download = detail?.downloadBytesPerSecond ?? snapshot[.networkDownload].value
-        let upload = detail?.uploadBytesPerSecond ?? snapshot[.networkUpload].value
+        let download = snapshot[.networkDownload].value ?? detail?.downloadBytesPerSecond
+        let upload = snapshot[.networkUpload].value ?? detail?.uploadBytesPerSecond
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 8) {
                 coloredMetricCard(title: localization.string(.hardwareDetailDownload),
@@ -499,9 +522,13 @@ struct HardwareDetailView: View {
                     .foregroundStyle(.secondary)
                 HardwareDetailRow(label: localization.string(.hardwareMonitorTemperature),
                                   value: HardwareDetailFormat.temperature(snapshot[.cpuTemperature].value))
+                HardwareDetailRow(label: localization.string(.hardwareMonitorHottestCPU),
+                                  value: HardwareDetailFormat.temperature(snapshot[.cpuTemperature].metadata.hottest))
                 divider
                 HardwareDetailRow(label: localization.string(.hardwareMonitorGPUTemperature),
                                   value: HardwareDetailFormat.temperature(snapshot[.gpuTemperature].value))
+                HardwareDetailRow(label: localization.string(.hardwareMonitorHottestGPU),
+                                  value: HardwareDetailFormat.temperature(snapshot[.gpuTemperature].metadata.hottest))
                 divider
                 HardwareDetailRow(label: localization.string(.hardwareMonitorBatteryTemperature),
                                   value: HardwareDetailFormat.temperature(snapshot[.batteryTemperature].value))
@@ -658,7 +685,7 @@ struct HardwareDetailView: View {
         case .gpu: return [metricColor(.gpuUsage)]
         case .memory: return [metricColor(.memoryUsage)]
         case .network: return [metricColor(.downloadSpeed), metricColor(.uploadSpeed)]
-        case .disk: return [IconAppearanceColorConversion.color(from: diskRingColor)]
+        case .disk: return [IconAppearanceColorConversion.resolvedColor(from: diskRingColor)]
         case .fan: return [metricColor(.fan)]
         }
     }
@@ -668,7 +695,7 @@ struct HardwareDetailView: View {
 
     private func metricColor(_ metric: HardwareMonitorMetric) -> Color {
         let rgba = metricColors[metric] ?? HardwareRingColorConfiguration.recommendedBaseColor(for: metric)
-        return IconAppearanceColorConversion.color(from: rgba)
+        return IconAppearanceColorConversion.resolvedColor(from: rgba)
     }
 
     /// The trend card removes the inner content padding so the chart runs to the
@@ -729,6 +756,15 @@ extension HardwareDetailKind {
         }
     }
 
+    /// Disk and fan pages have cards only, no trend chart, so they neither read
+    /// nor record a history series.
+    var hasTrendChart: Bool {
+        switch self {
+        case .disk, .fan: return false
+        case .cpu, .gpu, .memory, .network: return true
+        }
+    }
+
     /// Primary metrics the summary already samples, used to prefill the chart.
     var historyMetricIDs: [HardwareMetricID] {
         switch self {
@@ -736,23 +772,30 @@ extension HardwareDetailKind {
         case .gpu: return [.gpuUsage]
         case .memory: return [.memoryUsage]
         case .network: return [.networkDownload, .networkUpload]
-        case .disk: return [.diskRead, .diskWrite]
-        case .fan: return [.cpuTemperature]
+        case .disk, .fan: return []
         }
+    }
+
+    /// A restored payload was captured when the page was last open and can be
+    /// up to five minutes old. The live sample is the value the summary keeps
+    /// refreshing, so it always wins; the cached payload only fills gaps the
+    /// live sample cannot (structured breakdown, per-core, volumes).
+    private func liveDate(_ sample: HardwareMetricSample, cached: Date?) -> Date? {
+        sample.value == nil ? cached : sample.sampledAt
     }
 
     func sampleDate(_ snapshot: HardwareMetricsSnapshot) -> Date? {
         switch self {
         case .cpu:
-            return snapshot.cpuDetail?.sampledAt ?? snapshot[.cpuUsage].sampledAt
+            return liveDate(snapshot[.cpuUsage], cached: snapshot.cpuDetail?.sampledAt)
         case .gpu:
-            return snapshot.gpuDetail?.sampledAt ?? snapshot[.gpuUsage].sampledAt
+            return liveDate(snapshot[.gpuUsage], cached: snapshot.gpuDetail?.sampledAt)
         case .memory:
-            return snapshot.memoryDetail?.sampledAt ?? snapshot[.memoryUsage].sampledAt
+            return liveDate(snapshot[.memoryUsage], cached: snapshot.memoryDetail?.sampledAt)
         case .network:
-            return snapshot.networkDetail?.sampledAt ?? snapshot[.networkDownload].sampledAt
+            return liveDate(snapshot[.networkDownload], cached: snapshot.networkDetail?.sampledAt)
         case .disk:
-            return snapshot.diskDetail?.sampledAt ?? snapshot[.diskRead].sampledAt
+            return liveDate(snapshot[.diskRead], cached: snapshot.diskDetail?.sampledAt)
         case .fan:
             return snapshot[.cpuTemperature].sampledAt
         }
@@ -761,17 +804,17 @@ extension HardwareDetailKind {
     func sampleValues(_ snapshot: HardwareMetricsSnapshot) -> [Double?] {
         switch self {
         case .cpu:
-            return [snapshot.cpuDetail?.usage ?? snapshot[.cpuUsage].value]
+            return [snapshot[.cpuUsage].value ?? snapshot.cpuDetail?.usage]
         case .gpu:
-            return [snapshot.gpuDetail?.usage ?? snapshot[.gpuUsage].value]
+            return [snapshot[.gpuUsage].value ?? snapshot.gpuDetail?.usage]
         case .memory:
-            return [snapshot.memoryDetail?.percent ?? snapshot[.memoryUsage].value]
+            return [snapshot[.memoryUsage].value ?? snapshot.memoryDetail?.percent]
         case .network:
-            return [snapshot.networkDetail?.downloadBytesPerSecond ?? snapshot[.networkDownload].value,
-                    snapshot.networkDetail?.uploadBytesPerSecond ?? snapshot[.networkUpload].value]
+            return [snapshot[.networkDownload].value ?? snapshot.networkDetail?.downloadBytesPerSecond,
+                    snapshot[.networkUpload].value ?? snapshot.networkDetail?.uploadBytesPerSecond]
         case .disk:
-            return [snapshot.diskDetail?.readBytesPerSecond ?? snapshot[.diskRead].value,
-                    snapshot.diskDetail?.writeBytesPerSecond ?? snapshot[.diskWrite].value]
+            return [snapshot[.diskRead].value ?? snapshot.diskDetail?.readBytesPerSecond,
+                    snapshot[.diskWrite].value ?? snapshot.diskDetail?.writeBytesPerSecond]
         case .fan:
             return [snapshot[.cpuTemperature].value]
         }

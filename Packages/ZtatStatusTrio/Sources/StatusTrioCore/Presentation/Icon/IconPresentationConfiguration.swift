@@ -3,6 +3,9 @@ struct IconPresentationConfiguration: Equatable, Sendable {
     let connection: ConnectionIconOptions
     let volume: VolumeIconOptions
     let bluetooth: BluetoothAudioIconOptions
+    /// Main-icon ring outline. Runtime-only (like the bottom indicator source),
+    /// so it never rewrites the persisted V1 designer payload.
+    var iconShape: IconRingShape = .circle
 
     static let standard = Self(
         battery: .standard,
@@ -17,6 +20,14 @@ struct IconPresentationConfiguration: Equatable, Sendable {
 /// projection; V1 source and appearance choices remain authoritative.
 struct IconPresentationRuntimeOptions: Equatable, Sendable {
     let connectionCenterSource: ConnectionCenterSource
+    /// The hardware-monitor metric the `.hardwareMetric` centre source draws.
+    /// Runtime-only like the bottom-indicator metric, so changing it never
+    /// rewrites the persisted slot binding.
+    var connectionCenterMetric: HardwareMonitorMetric = .cpuUsage
+    /// The glyph drawn while the centre source is `.customIcon`. Runtime-only
+    /// like the source itself: it supplements the persisted V1 binding rather
+    /// than rewriting it.
+    var connectionCenterCustomIcon: MenuBarIconSpec? = nil
     let prioritizesNetworkErrorsOverInputSource: Bool
     let batteryFullThreshold: Int
     let bluetoothAudioIconChoice: BluetoothAudioIconChoice
@@ -34,6 +45,9 @@ struct IconPresentationRuntimeOptions: Equatable, Sendable {
     /// The colour role the volume footer uses for Bluetooth audio output, carried
     /// so the resolver's legacy projection also sees the custom colour.
     var bluetoothVolumeColorRole: IconColorRole? = nil
+    /// The outer ring's outline. Runtime-only for the same reason: the shape is
+    /// a main-branch setting with no V1 designer field.
+    var iconShape: IconRingShape = .circle
 
     func applying(to configuration: IconPresentationConfiguration) -> IconPresentationConfiguration {
         let battery = configuration.battery
@@ -65,6 +79,8 @@ struct IconPresentationRuntimeOptions: Equatable, Sendable {
                 showsWiFiIconForTemporaryConnection: connection.showsWiFiIconForTemporaryConnection,
                 showsWiFiIconForInternetSharing: connection.showsWiFiIconForInternetSharing,
                 centerSource: connectionCenterSource,
+                centerMetric: connectionCenterMetric,
+                centerCustomIcon: connectionCenterCustomIcon,
                 prioritizesNetworkErrors: prioritizesNetworkErrorsOverInputSource,
                 wifiScale: connection.wifiScale
             ),
@@ -79,7 +95,8 @@ struct IconPresentationRuntimeOptions: Equatable, Sendable {
                 networkIconSymbolOverride: bluetooth.networkIconSymbolOverride,
                 iconChoice: bluetoothAudioIconChoice,
                 volumeColorRole: bluetoothVolumeColorRole ?? bluetooth.volumeColorRole
-            )
+            ),
+            iconShape: iconShape
         )
     }
 }
@@ -112,6 +129,11 @@ struct IconPresentationInputs: Equatable, Sendable {
     var bottomIndicatorSource: BottomIndicatorSource = .volume
     /// The hardware-monitor metric used when `bottomIndicatorSource == .metric`.
     var bottomIndicatorMetric: BottomIndicatorMetric = .cpuUsage
+    /// The hardware-monitor metric used when the centre source is
+    /// `.hardwareMetric`. Part of the input value (not the V1 schema) so the
+    /// hardware-monitor plugin reads the same selection for the live scene, the
+    /// settings previews and the demand resolver.
+    var centerMetric: HardwareMonitorMetric = .cpuUsage
     /// The dot/arc style the bottom indicator draws with right now.
     var bottomIndicatorStyle: VolumeDisplayStyle = .dots
 
@@ -125,6 +147,7 @@ struct IconPresentationInputs: Equatable, Sendable {
         sources: IconSourceSnapshot = .empty,
         bottomIndicatorSource: BottomIndicatorSource = .volume,
         bottomIndicatorMetric: BottomIndicatorMetric = .cpuUsage,
+        centerMetric: HardwareMonitorMetric = .cpuUsage,
         bottomIndicatorStyle: VolumeDisplayStyle = .dots
     ) {
         self.snapshot = snapshot
@@ -136,6 +159,7 @@ struct IconPresentationInputs: Equatable, Sendable {
         self.sources = sources
         self.bottomIndicatorSource = bottomIndicatorSource
         self.bottomIndicatorMetric = bottomIndicatorMetric
+        self.centerMetric = centerMetric
         self.bottomIndicatorStyle = bottomIndicatorStyle
     }
 }

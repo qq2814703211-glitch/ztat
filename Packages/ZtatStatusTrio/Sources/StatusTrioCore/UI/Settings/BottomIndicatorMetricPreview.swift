@@ -35,13 +35,17 @@ enum BottomIndicatorMetricPreview {
         metric: BottomIndicatorMetric,
         style: VolumeDisplayStyle,
         strokeScale: Double,
-        baseColor: IconRGBA? = nil
+        baseColor: IconRGBA? = nil,
+        pressureColors: HardwareRingColorConfiguration = HardwareRingColorConfiguration()
     ) -> FooterState {
         guard let hardwareMetric = metric.hardwareMetric else {
-            return MemoryPressureFooterMapper.state(level: .normal, style: style, strokeScale: strokeScale)
+            return MemoryPressureFooterMapper.state(
+                level: .normal, percent: 25, style: style, strokeScale: strokeScale,
+                colors: pressureColors)
         }
-        let color = IconColorRole.custom(
-            baseColor ?? HardwareRingColorConfiguration.recommendedBaseColor(for: hardwareMetric))
+        let base = baseColor
+            ?? HardwareRingColorConfiguration.recommendedBaseColor(for: hardwareMetric)
+        let color: IconColorRole = base.isPrimaryAdaptive ? .primary : .custom(base)
         switch style {
         case .dots:
             return .dots(DotsState(
@@ -61,13 +65,15 @@ enum BottomIndicatorMetricPreview {
         metric: BottomIndicatorMetric,
         style: VolumeDisplayStyle,
         strokeScale: Double,
-        baseColor: IconRGBA? = nil
+        baseColor: IconRGBA? = nil,
+        shape: IconRingShape = .circle
     ) -> IconSceneState {
         let configuration = IconPresentationConfiguration(
             battery: .standard,
             connection: .standard,
             volume: VolumeIconOptions(displayStyle: style, ringStrokeScale: strokeScale),
-            bluetooth: .standard
+            bluetooth: .standard,
+            iconShape: shape
         )
         let base = IconPresentationMapper.scene(
             inputs: IconPresentationInputs(

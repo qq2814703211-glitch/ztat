@@ -44,7 +44,8 @@ extension IconSceneState {
                 accessory: ring.accessory,
                 effect: nil,
                 strokeScale: ring.strokeScale,
-                gapProgressMode: ring.gapProgressMode
+                gapProgressMode: ring.gapProgressMode,
+                shape: ring.shape
             ),
             center: center,
             footer: footer,
@@ -110,7 +111,12 @@ extension IconSceneState {
             // role alone would be the label colour. The percentage indicator is
             // not animated, so it stays with the template and keeps re-tinting.
             let hasEffect = ring.effect != nil
-            if hasEffect || isChromatic(ring.segments.first?.color) {
+            // A dual (left/right) ring draws two independently-coloured arcs into
+            // the single `.ringFill` region. Any chromatic segment has to pull the
+            // whole fill into the overlay; checking only the first one left a
+            // coloured right arc (e.g. Wi-Fi signal) in the template base, so the
+            // system re-tinted it as monochrome ink (#433).
+            if hasEffect || ring.segments.contains(where: { isChromatic($0.color) }) {
                 regions.insert(.ringFill)
             }
             if hasEffect { regions.insert(.ringEffect) }

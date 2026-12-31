@@ -38,7 +38,7 @@ It integrates and builds upon the following open-source projects, with full resp
   - `Defaults` & `KeyboardShortcuts` (Sindre Sorhus): MIT License.
   - `SwiftTerm` (Miguel de Icaza): MIT License.
   - `lottie-ios` (Airbnb): Apache License 2.0.
-  - `AtollExtensionKit` (Ebullioscopic): Upstream open-source license.
+  - `AtollExtensionKit` (Ebullioscopic): [GNU LGPL v3.0](https://github.com/Ebullioscopic/AtollExtensionKit/blob/23d843ef1b715bb0c2b6debca8399ab9cee306d3/LICENSE), built from unmodified source at the revision in `Package.resolved`.
   - `FingerprintScan.json` animation by Eddy Gann: Lottie Simple License.
 
 ## 6. Pearcleaner Feature Inspiration (`alienator88/Pearcleaner`)
@@ -48,3 +48,7 @@ It integrates and builds upon the following open-source projects, with full resp
 
 ## 7. Vitals Telemetry & Activity Monitor Feature Inspiration
 - **Implementation**: **No proprietary code or assets are copied.** `Packages/ZtatStats/Sources/ZtatStatsHost/Vitals*.swift`, `ZtatTaskManagerView.swift`, and `Sources/ZtatApp/ZtatTaskManagerWindow.swift` are original clean-room GPL-3.0-or-later implementations built on public macOS / Darwin / IOKit / Mach telemetry APIs.
+
+## 8. System Data feature reference (`Jarvis322/macos-sysdata`)
+- **Repository**: https://github.com/Jarvis322/macos-sysdata
+- **License**: Proprietary, all rights reserved. Public feature descriptions only. No source, assets, localization strings or probe tables are included from this project. `ZtatCleaner` implements its own System Data inspection and reclaim workflow.

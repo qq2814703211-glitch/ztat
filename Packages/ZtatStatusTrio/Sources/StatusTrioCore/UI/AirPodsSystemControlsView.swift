@@ -121,6 +121,7 @@ final class AirPodsSystemControlsModel: ObservableObject {
     private var observation: AirPodsSpatialObservation?
     private var observationGeneration = 0
     private var spatialRevision = 0
+    private var spatialWriteGeneration = 0
     private var spatialTask: Task<Void, Never>?
     private var spatialWriteTask: Task<Void, Never>?
     @Published private(set) var spatialWriting = false
@@ -213,10 +214,17 @@ final class AirPodsSystemControlsModel: ObservableObject {
             if case .option(.spatial)? = self.activeChange { return }
             self.spatialDirty = false
             self.spatialRevision += 1
+            let revision = self.spatialRevision
+            let writeToken = self.spatialWriteGeneration
             do {
-                self.snapshot.spatial = try self.spatialReader?() ?? self.controls.readSpatial()
+                let options = try self.spatialReader?() ?? self.controls.readSpatial()
+                guard self.spatialRevision == revision,
+                      self.spatialWriteGeneration == writeToken else { return }
+                self.snapshot.spatial = options
                 self.snapshot.spatialLoaded = true
             } catch {
+                guard self.spatialRevision == revision,
+                      self.spatialWriteGeneration == writeToken else { return }
                 self.snapshot.spatial = []
                 self.snapshot.spatialLoaded = true
                 if error as? AirPodsSystemControlError == .routeChanged {
@@ -280,7 +288,10 @@ final class AirPodsSystemControlsModel: ObservableObject {
             return
         }
         if group == .spatial {
-            writeSpatial { try await self.controls.select(title, group: .spatial) }
+            guard !spatialDisabled else { return }
+            let previous = snapshot.spatial
+            snapshot.spatial = selecting(title, in: previous)
+            writeSpatial(rollback: previous) { try await self.controls.select(title, group: .spatial) }
             return
         }
         run(.option(group)) {
@@ -295,21 +306,26 @@ final class AirPodsSystemControlsModel: ObservableObject {
     }
 
     // Spatial HAL writes are independent of the supplementary Bluetooth read.
-    func writeSpatial(_ operation: @escaping @MainActor () async throws -> [AirPodsSystemOption]) {
+    func writeSpatial(rollback: [AirPodsSystemOption]? = nil,
+                      _ operation: @escaping @MainActor () async throws -> [AirPodsSystemOption]) {
         guard !spatialDisabled else { return }
         spatialWriting = true
+        errorKey = nil
         spatialRevision += 1
-        let token = observationGeneration
+        spatialWriteGeneration += 1
+        let token = spatialWriteGeneration
         spatialWriteTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let options = try await operation()
                 try Task.checkCancellation()
-                guard observationGeneration == token else { return }
+                guard spatialWriteGeneration == token else { return }
+                spatialRevision += 1
                 snapshot.spatial = options
+                spatialDirty = false
             } catch {
-                guard !Task.isCancelled, observationGeneration == token else { return }
-                snapshot.spatial = []
+                guard !Task.isCancelled, spatialWriteGeneration == token else { return }
+                snapshot.spatial = rollback ?? snapshot.spatial
                 if error as? AirPodsSystemControlError == .routeChanged {
                     snapshot = AirPodsSystemSnapshot()
                     cacheConversation([])
@@ -317,9 +333,17 @@ final class AirPodsSystemControlsModel: ObservableObject {
                     stop()
                     return
                 }
-                errorKey = .airPodsUnconfirmed
+                if error as? AirPodsSystemControlError == .unavailable {
+                    errorKey = .airPodsUnavailable
+                } else {
+                    errorKey = .airPodsUnconfirmed
+                }
+                // A failed write says nothing about the mode now in effect.
+                // Re-read it after the rollback so the group shows reality,
+                // not just the mode the user had before the tap.
+                spatialDirty = true
             }
-            guard !Task.isCancelled, observationGeneration == token else { return }
+            guard !Task.isCancelled, spatialWriteGeneration == token else { return }
             snapshot.spatialLoaded = true
             spatialWriting = false
             spatialWriteTask = nil
@@ -353,6 +377,7 @@ final class AirPodsSystemControlsModel: ObservableObject {
 
     func stop() {
         observationGeneration += 1
+        spatialWriteGeneration += 1
         observation = nil
         spatialWriteTask?.cancel()
         spatialWriteTask = nil
@@ -458,7 +483,7 @@ struct AirPodsSystemControlsView: View {
                 Button { model.refresh() } label: {
                     Label(localization.string(.airPodsRetry), systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.panelHover)
                 .disabled(model.busy || model.spatialWriting)
                 .font(.caption)
                 Text(localization.string(key))
@@ -585,7 +610,7 @@ struct AirPodsSystemControlsView: View {
             .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.panelHover)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

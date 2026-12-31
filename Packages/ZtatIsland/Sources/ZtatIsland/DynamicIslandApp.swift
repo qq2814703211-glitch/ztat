@@ -228,6 +228,8 @@ final class ZtatIslandController: NSObject {
         Defaults.Keys.migrateCapsLockTintMode()
         Defaults.Keys.migrateThirdPartyDDCIntegration()
         Defaults.Keys.migrateClipboardShortcutToV()
+        Defaults.Keys.migrateAIProviderKeysToKeychain()
+        ClipboardProviderManager.shared.refreshDetectionStatus()
 
         Defaults.publisher(.enableThirdPartyDDCIntegration, options: [])
             .receive(on: DispatchQueue.main)
@@ -309,6 +311,9 @@ final class ZtatIslandController: NSObject {
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        screenConfigurationWorkItem?.cancel()
+        KeyboardCleaningManager.shared.stop()
+        ScreenCleaningManager.shared.stop()
 
         // 1. CRITICAL: Synchronously resume macOS OSDUIHelper so native OSD is never left SIGSTOP-frozen.
         SystemOSDManager.resumeOSDUIHelperForTermination()
@@ -673,6 +678,13 @@ final class ZtatIslandController: NSObject {
             Task { @MainActor [weak self] in self?.debouncedUpdateWindowSize() }
         }.store(in: &cancellables)
 
+        Defaults.publisher(.calendarViewMode, options: []).sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.updateWindowSizeForTabSwitch() }
+        }.store(in: &cancellables)
+        Defaults.publisher(.dynamicIslandTopMargin, options: []).sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.debouncedUpdateWindowSize() }
+        }.store(in: &cancellables)
+
         // Observe terminal settings changes
         Defaults.publisher(.enableTerminalFeature, options: []).sink { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -922,7 +934,7 @@ final class ZtatIslandController: NSObject {
         KeyboardShortcuts.onKeyDown(for: .toggleNotchOpen) { [weak self] in
             guard let self, self.isRunning else { return }
             guard Defaults[.enableShortcuts] else { return }
-            self.toggleNotchOpen(autoCloseAfter: 3.0)
+            self.toggleNotchOpen(autoCloseAfter: Defaults[.autoCloseNotchOpenedByShortcut] ? 3.0 : nil)
         }
 
         KeyboardShortcuts.isEnabled = Defaults[.enableShortcuts]
@@ -946,6 +958,7 @@ final class ZtatIslandController: NSObject {
             guard let self, self.isRunning else { return }
             guard Defaults[.enableShortcuts], Defaults[.enableClipboardManager] else { return }
 
+            if ClipboardProviderManager.handleClipboardTrigger() { return }
             if !ClipboardManager.shared.isMonitoring {
                 ClipboardManager.shared.startMonitoring()
             }
@@ -964,8 +977,7 @@ final class ZtatIslandController: NSObject {
                 }
             case .separateTab:
                 if vm.notchState == .closed {
-                    vm.open()
-                    coordinator.currentView = .notes
+                    vm.open(target: .notes)
                 } else {
                     if coordinator.currentView == .notes {
                         vm.close()
@@ -977,8 +989,7 @@ final class ZtatIslandController: NSObject {
                 let activeVM = activeViewModelUnderCursor()
                 cancelPendingNotchAutoClose()
                 if activeVM.notchState == .closed {
-                    activeVM.open()
-                    coordinator.currentView = .clipboard
+                    activeVM.open(target: .clipboard)
                 } else {
                     if coordinator.currentView == .clipboard {
                         activeVM.close()
@@ -1004,12 +1015,12 @@ final class ZtatIslandController: NSObject {
         KeyboardShortcuts.onKeyDown(for: .toggleTerminalTab) { [weak self] in
             guard let self, self.isRunning else { return }
             guard Defaults[.enableShortcuts], Defaults[.enableTerminalFeature] else { return }
+            if TerminalManager.shared.isPoppedOut { TerminalManager.shared.popOut(); return }
 
             if vm.notchState == .closed {
                 closeNotchWorkItem?.cancel()
                 closeNotchWorkItem = nil
-                vm.open()
-                coordinator.currentView = .terminal
+                vm.open(target: .terminal)
                 TerminalManager.shared.refreshTerminalAppearanceIfNeeded()
                 TerminalManager.shared.focusTerminalIfPossible()
                 TerminalManager.shared.refreshTerminalAppearanceIfNeeded()
@@ -1033,19 +1044,7 @@ final class ZtatIslandController: NSObject {
             guard let self, self.isRunning else { return }
             guard Defaults[.enableShortcuts], Defaults[.enableScreenAssistant] else { return }
 
-            switch Defaults[.screenAssistantDisplayMode] {
-            case .panel:
-                ScreenAssistantPanelManager.shared.toggleScreenAssistantPanel()
-            case .popover:
-                if vm.notchState == .closed {
-                    vm.open()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        NotificationCenter.default.post(name: NSNotification.Name("ToggleScreenAssistantPopover"), object: nil)
-                    }
-                } else {
-                    NotificationCenter.default.post(name: NSNotification.Name("ToggleScreenAssistantPopover"), object: nil)
-                }
-            }
+            ScreenAssistantPanelManager.shared.toggleScreenAssistantPanel()
         }
     }
 
@@ -1054,7 +1053,7 @@ final class ZtatIslandController: NSObject {
         updateShortcut(.toggleSneakPeek, isEnabled: masterEnabled)
         updateShortcut(.toggleNotchOpen, isEnabled: masterEnabled)
         updateShortcut(.startDemoTimer, isEnabled: masterEnabled && Defaults[.enableTimerFeature])
-        updateShortcut(.clipboardHistoryPanel, isEnabled: masterEnabled && Defaults[.enableClipboardManager])
+        updateShortcut(.clipboardHistoryPanel, isEnabled: masterEnabled && ClipboardProviderManager.usesBuiltInClipboard)
         updateShortcut(.colorPickerPanel, isEnabled: masterEnabled && Defaults[.enableColorPickerFeature])
         updateShortcut(.screenAssistantPanel, isEnabled: masterEnabled && Defaults[.enableScreenAssistant])
         updateShortcut(.toggleTerminalTab, isEnabled: masterEnabled && Defaults[.enableTerminalFeature])
@@ -1228,12 +1227,16 @@ final class ZtatIslandController: NSObject {
 
         window.animationBehavior = .none
 
-        window.contentView = FirstMouseHostingView(
+        // ZTAT-PATCH: Host is the sole authority for HUD window geometry.
+        window.notchViewModel = viewModel
+        let hostingView = FirstMouseHostingView(
             rootView: ContentView()
                 .environmentObject(viewModel)
                 .environmentObject(WebcamManager.shared)
         )
 
+        hostingView.sizingOptions = []
+        window.contentView = hostingView
         window.orderFrontRegardless()
         NotchSpaceManager.shared.notchSpace.windows.insert(window)
         return window
@@ -1316,23 +1319,35 @@ final class ZtatIslandController: NSObject {
             )
 
         if isInlineSneakPeekActive {
+            // Calculate required width for inline sneak peek:
+            // Album art (~32) + Middle section (380) + Visualizer (~32) + horizontal padding (28) + clip shape margin (12)
             let inlineSneakPeekWidth: CGFloat = 460
-            return CGSize(width: inlineSneakPeekWidth, height: vm.effectiveClosedNotchHeight)
+            let inlineSize = addShadowPadding(
+                to: withClosedHUDAllowance(CGSize(width: inlineSneakPeekWidth, height: vm.effectiveClosedNotchHeight)),
+                isMinimalistic: Defaults[.enableMinimalisticUI]
+            )
+            // The hosting view no longer grows the window (`sizingOptions = []`), so a window
+            // smaller than the normal one clipped the music/timer wings, hover growth and shadow.
+            let standardSize = standardNotchWindowSize()
+            return CGSize(
+                width: max(inlineSize.width, standardSize.width),
+                height: max(inlineSize.height, standardSize.height)
+            )
         }
 
         if let recordingHUDSize = recordingHUDLayoutForSizing().size(
             closedNotchSize: vm.closedNotchSize,
             effectiveClosedNotchHeight: vm.effectiveClosedNotchHeight
         ) {
-            return addShadowPadding(to: recordingHUDSize, isMinimalistic: Defaults[.enableMinimalisticUI])
+            return addShadowPadding(to: withClosedHUDAllowance(recordingHUDSize), isMinimalistic: Defaults[.enableMinimalisticUI])
         }
 
         // Check for battery HUD expansion
         if vm.notchState == .closed &&
            coordinator.expandingView.show &&
            coordinator.expandingView.type == .battery &&
-           Defaults[.showPowerStatusNotifications]
-        {
+           Defaults[.showPowerStatusNotifications] {
+
             let batteryModel = BatteryStatusViewModel.shared
             if let kind = batteryModel.activeTemporaryHUDKind {
                 let closedNotchHeight = vm.effectiveClosedNotchHeight
@@ -1346,55 +1361,51 @@ final class ZtatIslandController: NSObject {
                     }
                 }()
 
-                var width = closedNotchWidth
-                var height = closedNotchHeight
-
-                switch (kind, style) {
-                case (.charging, _), (.lowBattery, .compact), (.fullBattery, .compact):
-                    width += 180
-                case (.lowBattery, .standard):
-                    width += 100
-                    height += 75
-                case (.fullBattery, .standard):
-                    width += 80
-                    height += 70
-                }
-
-                return addShadowPadding(to: CGSize(width: width, height: height), isMinimalistic: Defaults[.enableMinimalisticUI])
+                let hudSize = kind.hudSize(
+                    style: style,
+                    closedNotchWidth: closedNotchWidth,
+                    baseHeight: closedNotchHeight
+                )
+                return addShadowPadding(to: withClosedHUDAllowance(hudSize), isMinimalistic: Defaults[.enableMinimalisticUI])
             }
         }
 
+        return standardNotchWindowSize()
+    }
+
+    private func standardNotchWindowSize() -> CGSize {
         // Use minimalistic or normal size based on settings
-        var baseSize = Defaults[.enableMinimalisticUI]
-            ? minimalisticOpenNotchSize(isDynamicIslandMode: shouldUseDynamicIslandMode(for: vm.screen))
-            : openNotchSize
+        let baseSize = Defaults[.enableMinimalisticUI] ? minimalisticOpenNotchSize(isDynamicIslandMode: shouldUseDynamicIslandMode(for: vm.screen)) : openNotchSize
 
-        if coordinator.currentView == .timer {
-            baseSize.height = 250
-        } else if coordinator.currentView == .notes {
-            let preferredHeight = coordinator.notesLayoutState.preferredHeight
-            baseSize.height = max(baseSize.height, preferredHeight)
-        } else if coordinator.currentView == .clipboard {
-            baseSize.height = max(baseSize.height, NotesLayoutState.list.preferredHeight)
-        } else if coordinator.currentView == .terminal {
-            let screenHeight = NSScreen.main?.visibleFrame.height ?? 800
-            let maxFraction = Defaults[.terminalMaxHeightFraction]
-            baseSize.height = min(screenHeight * maxFraction, max(300, screenHeight * maxFraction))
-        }
-
-        baseSize = inlineLyricsAdjustedNotchSize(
+        // Sized for the open tab even while closed (#956), so opening and
+        // closing never resize the window under the animating notch. Growing
+        // it in `open()` (the month calendar's 340pt was gated on the open
+        // state) moved the window's origin mid-animation, and a quick re-open
+        // grew detached from the top edge; closing shrank it under the still
+        // tall notch and cut it flat. The window is transparent outside the
+        // notch. This also keeps a closed primary from shrinking an open notch
+        // on another display, as one size serves every window.
+        let adjustedContentSize = notchTabContentSize(
             from: baseSize,
-            isHomeTabActive: coordinator.currentView == .home
+            view: coordinator.currentView,
+            isNotchOpen: true,
+            statsSecondRowProgress: coordinator.statsSecondRowExpansion,
+            // One size serves every window, so make room for the tallest header.
+            closedNotchHeight: ([vm] + Array(viewModels.values)).map(\.effectiveClosedNotchHeight).max() ?? 0
         )
 
-        let adjustedContentSize = statsAdjustedNotchSize(
-            from: baseSize,
-            isStatsTabActive: coordinator.currentView == .stats,
-            secondRowProgress: coordinator.statsSecondRowExpansion
-        )
-        return addShadowPadding(
+        let result = addShadowPadding(
             to: adjustedContentSize,
             isMinimalistic: Defaults[.enableMinimalisticUI]
+        )
+
+        return result
+    }
+
+    private func withClosedHUDAllowance(_ size: CGSize) -> CGSize {
+        CGSize(
+            width: size.width + closedHUDWindowAllowance.width,
+            height: size.height + closedHUDWindowAllowance.height
         )
     }
 
@@ -1493,7 +1504,16 @@ final class ZtatIslandController: NSObject {
         return true
     }
 
+    // ZTAT-PATCH: Coalesce lid/display churn; never rebuild after the module stops.
+    private var screenConfigurationWorkItem: DispatchWorkItem?
     private func screenConfigurationDidChange() {
+        screenConfigurationWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.applyScreenConfigurationChange() }
+        screenConfigurationWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func applyScreenConfigurationChange() {
         guard isRunning else { return }
         let currentScreens = NSScreen.screens
 
@@ -1550,23 +1570,12 @@ final class ZtatIslandController: NSObject {
                 }
             }
         } else {
-            let selectedScreen: NSScreen
-
-            if let preferredScreen = NSScreen.screens.first(where: {
-                $0.localizedName == coordinator.preferredScreen
-            }) {
-                coordinator.selectedScreen = coordinator.preferredScreen
-                selectedScreen = preferredScreen
-            } else if Defaults[.automaticallySwitchDisplay], let mainScreen = NSScreen.main {
-                coordinator.selectedScreen = mainScreen.localizedName
-                selectedScreen = mainScreen
-            } else {
-                if let window = window {
-                    window.alphaValue = 0
-                }
+            guard let selectedScreen = NSScreen.notchHostScreen(preferred: coordinator.preferredNSScreen(),
+                    automaticallySwitch: Defaults[.automaticallySwitchDisplay]) else {
+                window?.alphaValue = 0
                 return
             }
-
+            coordinator.selectedScreen = selectedScreen.localizedName
             vm.screen = selectedScreen.localizedName
             vm.notchSize = getClosedNotchSize(screen: selectedScreen.localizedName)
 

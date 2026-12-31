@@ -264,17 +264,24 @@ enum AudioPanelMapper {
             case .none:
                 mayHaveListeningModes = false
             }
+            // A capability expectation, not a layout hold: this row's hardware
+            // could expose a listening-mode control. It drives the
+            // "unavailable" explanation once discovery settles, but never the
+            // skeleton on its own (#434).
             let expectsListeningControl = listeningModes != nil
                 && device.isCurrent && device.isBluetoothAudio
                 && (control != nil || mayHaveListeningModes) && !isPreview
-            // Discovery is "in flight" until the controller's bounded attempt
-            // settles. Holding the row in this state makes the first frame use
+            // Discovery is "in flight" until the controller's fast probes
+            // settle. Holding the row in this state makes the first frame use
             // the post-discovery layout instead of the taller unavailable
             // fallback (#354). An untried controller (.idle) counts as in
             // flight so a freshly opened panel never flashes the fallback.
             // Preview rows resolve their synthetic control synchronously on the
             // next refresh, so hold their final layout too instead of flashing
             // the inline fallback for one frame on panel open.
+            // `.settled` releases the placeholder even while the controller
+            // keeps its bounded recovery probe running (#434): the row falls
+            // back to the inline groups or the unavailable line.
             let previewControlPending = isPreview
                 && listeningModes != nil
                 && supportsSystemControls
@@ -298,6 +305,12 @@ enum AudioPanelMapper {
                 && control == nil
                 && !listeningModeIsBeingDiscovered
                 && !listeningModeHasExtraGroups
+            // Vendor headsets (HUAWEI / Redmi / OPPO) publish their control from
+            // an asynchronous read. Hold a one-line capsule placeholder while it
+            // is in flight instead of growing a row when it settles.
+            let expectsVendorListeningControl = control == nil
+                && !supportsSystemControls
+                && (listeningModes?.expectsVendorControl(forEndpoint: device.id) ?? false)
             return PanelAudioDeviceRow(
                 key: PanelAudioDeviceID(id: device.id, uid: device.uid),
                 name: name,
@@ -325,7 +338,9 @@ enum AudioPanelMapper {
                 // "runtime reported", so it starts supported until the read settles.
                 airPodsSpatialSupported: spatialSupported,
                 airPodsConversationSupported: conversationSupported,
-                listeningModeIsBeingDiscovered: listeningModeIsBeingDiscovered
+                listeningModeIsBeingDiscovered: listeningModeIsBeingDiscovered,
+                expectsAirPodsListeningControl: expectsListeningControl,
+                expectsBluetoothListeningControl: expectsVendorListeningControl
             )
         }
     }

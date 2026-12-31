@@ -93,11 +93,43 @@ public enum SystemDataProbes {
         return !devDir.isEmpty && FileManager.default.fileExists(atPath: devDir)
     }
 
-    private static func isProcessRunning(exactName: String) async -> Bool {
-        guard let out = try? await CleanerProcessRunner.runAsync("/usr/bin/pgrep", ["-x", exactName], timeout: 3) else {
-            return false
+    // ZTAT-PATCH: Treat a failed process inspection as busy. Recheck just before mutation too.
+    static func cacheBusy(_ name: String) async -> Bool {
+        let args = name == "uv" ? ["-x", "uv"] : ["-f", "org[.]gradle[.].*GradleDaemon"]
+        guard let out = try? await CleanerProcessRunner.runAsync("/usr/bin/pgrep", args, timeout: 3) else { return true }
+        return out.status != 1
+    }
+
+    static func cacheOwner(for item: SystemDataItem) -> String? {
+        if item.id == "pkg.uv" { return "uv" }
+        if item.id == "pkg.gradle" || item.path?.lastPathComponent == ".gradle" { return "Gradle" }
+        return nil
+    }
+
+    static func cacheSafety(_ name: String) -> SystemDataSafety {
+        let key = name.lowercased()
+        return key.contains("spotify") || key.contains("mail downloads") || key.contains("jetbrains") ? .review : .safe
+    }
+
+    // Docker contexts can change between scan and confirmation. Only measure a local
+    // unix socket, pin it explicitly and fail closed on a changed engine identity.
+    static func dockerEndpoint(_ binary: String) async -> String? {
+        let env = ProcessInfo.processInfo.environment
+        let endpoint: String
+        if (env["DOCKER_CONTEXT"] ?? "").isEmpty, let host = env["DOCKER_HOST"], !host.isEmpty {
+            endpoint = host
+        } else {
+            guard let result = try? await CleanerProcessRunner.runAsync(binary, ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], timeout: 5), result.succeeded else { return nil }
+            endpoint = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return out.succeeded && !out.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return endpoint.hasPrefix("unix:///") && !endpoint.contains("\n") ? endpoint : nil
+    }
+
+    static func dockerID(_ binary: String, endpoint: String) async -> String? {
+        guard endpoint.hasPrefix("unix:///"),
+              let result = try? await CleanerProcessRunner.runAsync(binary, ["--host", endpoint, "info", "--format", "{{.ID}}"], timeout: 5), result.succeeded else { return nil }
+        let id = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty || id == "<no value>" ? nil : id
     }
 
     private static func measureFolderItem(
@@ -122,7 +154,7 @@ public enum SystemDataProbes {
         let guardReason = SafePathGuard.rejectionReason(for: url)
         let effectiveAction: SystemDataAction
         let effectiveSafety: SystemDataSafety
-        if forceManual || guardReason != nil {
+        if forceManual || guardReason != nil || m.stalled {
             effectiveSafety = .manual
             effectiveAction = .manual(guidance: manualGuidance ?? guardReason ?? ZtatL10n.tr(
                 "受系统保护路径，请在访达或对应应用中手动管理。",
@@ -146,7 +178,7 @@ public enum SystemDataProbes {
             action: effectiveAction,
             projectRoot: projectRoot,
             isStalled: m.stalled,
-            isCompressible: isCompressible && guardReason == nil,
+            isCompressible: isCompressible && effectiveSafety != .manual,
             detailNote: detailNote
         )
     }
@@ -253,7 +285,7 @@ public enum SystemDataProbes {
             title: ZtatL10n.tr("CoreSimulator 共享缓存", "CoreSimulator Shared Caches"),
             subtitle: simCaches.path,
             url: simCaches,
-            safety: .safe,
+            safety: .review,
             recovery: .rebuildsLocally
         ) {
             items.append(item)
@@ -313,7 +345,7 @@ public enum SystemDataProbes {
                             subtitle: devCache.path,
                             url: devCache,
                             minBytes: minCacheBytes,
-                            safety: .safe,
+                            safety: .review,
                             recovery: .rebuildsLocally
                         ) {
                             items.append(cacheItem)
@@ -330,7 +362,7 @@ public enum SystemDataProbes {
                     subtitle: "xcrun simctl delete unavailable",
                     path: devicesRoot,
                     bytes: unavailableBytes,
-                    safety: .safe,
+                    safety: .review,
                     recovery: .redownloads,
                     action: .toolCommand(
                         executable: "/usr/bin/xcrun",
@@ -371,7 +403,7 @@ public enum SystemDataProbes {
                     title: ZtatL10n.tr("DerivedData：\(projectLabel)", "DerivedData: \(projectLabel)"),
                     subtitle: child.path,
                     url: child,
-                    safety: .safe,
+                    safety: .review,
                     recovery: .rebuildsLocally,
                     projectRoot: projectRoot
                 ) {
@@ -415,7 +447,8 @@ public enum SystemDataProbes {
         var items: [SystemDataItem] = []
         var claimed = Set<String>()
 
-        let uvRunning = await isProcessRunning(exactName: "uv")
+        let uvRunning = await cacheBusy("uv")
+        let gradleRunning = await cacheBusy("Gradle")
 
         let entries: [(String, String, String, Bool)] = [
             ("pkg.homebrew", "Library/Caches/Homebrew", "Homebrew Cache", false),
@@ -433,7 +466,7 @@ public enum SystemDataProbes {
             ("pkg.swiftpm", "Library/Caches/org.swift.swiftpm", "SwiftPM Cache", false),
             ("pkg.gobuild", "Library/Caches/go-build", "Go Build Cache", false),
             ("pkg.gomod", "go/pkg/mod/cache", "Go Module Download Cache", false),
-            ("pkg.gradle", ".gradle/caches", "Gradle Cache", false),
+            ("pkg.gradle", ".gradle/caches", "Gradle Cache", gradleRunning),
             ("pkg.maven", ".m2/repository", "Maven Local Repository", false),
             ("pkg.nuget", ".nuget/packages", "NuGet Packages Cache", false),
             ("pkg.composer", "Library/Caches/composer", "Composer Cache", false)
@@ -452,7 +485,7 @@ public enum SystemDataProbes {
                 recovery: .redownloads,
                 forceManual: lockedByRunningTool,
                 manualGuidance: lockedByRunningTool
-                    ? ZtatL10n.tr("检测到 uv 正在运行，请等待其结束后再清理缓存。", "uv is currently running; wait until it finishes before clearing its cache.")
+                    ? ZtatL10n.tr("请确认工具已退出后重新扫描。", "Quit the tool and rescan before clearing this cache.")
                     : nil
             ) {
                 items.append(item)
@@ -685,7 +718,9 @@ public enum SystemDataProbes {
         var dfItems: [SystemDataItem] = []
         var dfReclaimableTotal: Int64 = 0
         if let dockerBin = CleanerProcessRunner.resolveExecutable("docker"),
-           let dfOut = try? await CleanerProcessRunner.runAsync(dockerBin, ["system", "df", "--format", "{{json .}}"], timeout: 5),
+           let endpoint = await dockerEndpoint(dockerBin),
+           let engine = await dockerID(dockerBin, endpoint: endpoint),
+           let dfOut = try? await CleanerProcessRunner.runAsync(dockerBin, ["--host", endpoint, "system", "df", "--format", "{{json .}}"], timeout: 5),
            dfOut.succeeded {
             for line in dfOut.stdoutString.components(separatedBy: .newlines) where !line.trimmingCharacters(in: .whitespaces).isEmpty {
                 guard let data = line.data(using: .utf8),
@@ -703,9 +738,9 @@ public enum SystemDataProbes {
                         title: ZtatL10n.tr("Docker 构建缓存（可回收）", "Docker Build Cache (Reclaimable)"),
                         subtitle: "docker builder prune -af",
                         bytes: reclaimBytes,
-                        safety: .safe,
+                        safety: .review,
                         recovery: .rebuildsLocally,
-                        action: .toolCommand(executable: dockerBin, arguments: ["builder", "prune", "-af"], displayCommand: "docker builder prune -af")
+                        action: .dockerPrune(binary: dockerBin, endpoint: endpoint, engine: engine, resource: "builder")
                     ))
                 } else if kind.lowercased().contains("images") {
                     dfReclaimableTotal += reclaimBytes
@@ -717,7 +752,7 @@ public enum SystemDataProbes {
                         bytes: reclaimBytes,
                         safety: .review,
                         recovery: .redownloads,
-                        action: .toolCommand(executable: dockerBin, arguments: ["image", "prune", "-af"], displayCommand: "docker image prune -af")
+                        action: .dockerPrune(binary: dockerBin, endpoint: endpoint, engine: engine, resource: "image")
                     ))
                 }
             }
@@ -807,7 +842,7 @@ public enum SystemDataProbes {
                     title: "JetBrains Cache: \(child.lastPathComponent)",
                     subtitle: child.path,
                     url: child,
-                    safety: .safe,
+                    safety: .review,
                     recovery: .rebuildsLocally
                 ) {
                     items.append(item)
@@ -1132,6 +1167,7 @@ public enum SystemDataProbes {
             return out
         }.value
 
+        let gradleRunning = await cacheBusy("Gradle")
         for entry in discoveredArtifacts {
             if Task.isCancelled { break }
             claim(entry.artifactURL, into: &claimed)
@@ -1147,7 +1183,8 @@ public enum SystemDataProbes {
                 safety: entry.isSafe ? .safe : .review,
                 recovery: .rebuildsLocally,
                 projectRoot: entry.projectRoot,
-                isCompressible: true
+                isCompressible: true,
+                forceManual: artName == ".gradle" && gradleRunning
             ) {
                 items.append(item)
             }
@@ -1278,7 +1315,7 @@ public enum SystemDataProbes {
                     subtitle: child.path,
                     url: child,
                     minBytes: minCacheBytes,
-                    safety: .safe,
+                    safety: cacheSafety(name),
                     recovery: .rebuildsLocally
                 ) {
                     claim(child, into: &localClaimed)

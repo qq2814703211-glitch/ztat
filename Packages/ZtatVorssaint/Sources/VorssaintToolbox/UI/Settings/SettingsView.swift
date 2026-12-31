@@ -56,6 +56,7 @@ struct SettingsView: View {
     // ZTAT-PATCH: Support clean embedding inside ztat's unified Settings window without conflicting toolbar/minWidth or nested sidebar.
     var embeddedInZtat: Bool = false
     var hideSidebar: Bool = false
+    @State private var mediaHost = MediaWorkspaceHost()
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var router = SettingsRouter.shared
     @ObservedObject private var features = FeatureRuntime.shared
@@ -629,7 +630,7 @@ struct SettingsView: View {
         case .cleaner: CleanerSettings()
         case .homebrew: HomebrewSettings()
         case .appUpdates: AppUpdatesSettings()
-        case .media: MediaSettings()
+        case .media: MediaSettings(host: mediaHost)
         case .clipboard: ClipboardSettings()
         case .quickTools: QuickToolsSettings()
         case .screenshot: ScreenCaptureSettings()
@@ -1083,6 +1084,12 @@ struct PermissionRow: View {
         }
     }
 
+    private var partial: Bool {
+        kind == .accessibility && permissions.accessibilityIsPartial
+    }
+
+    private var guide: PermissionGuideStrings { FeatureStrings.permissionGuide(l10n.language) }
+
     private var monitorsActivePermission: Bool {
         switch kind {
         case .accessibility, .screenRecording: return true
@@ -1092,7 +1099,8 @@ struct PermissionRow: View {
 
     private var name: String {
         switch kind {
-        case .accessibility: return l10n.s.permissionAccessibility
+        case .accessibility: return Permissions.supportsScopedAccess
+            ? guide.appControlTitle : l10n.s.permissionAccessibility
         case .screenRecording: return l10n.s.permissionScreenRecording
         case .microphone:
             return FeatureStrings.recorder(l10n.language).microphonePermissionName
@@ -1102,24 +1110,33 @@ struct PermissionRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(granted ? .green : .orange)
+                Image(systemName: partial ? "circle.lefthalf.filled" :
+                        (granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill"))
+                    .foregroundStyle(granted && !partial ? .green : .orange)
                 Text(name)
                 Spacer()
-                Text(granted ? l10n.s.permissionGranted : l10n.s.permissionMissing)
+                Text(partial ? guide.partial : (granted ? l10n.s.permissionGranted : l10n.s.permissionMissing))
                     .font(.caption)
-                    .foregroundStyle(granted ? .green : .orange)
+                    .foregroundStyle(granted && !partial ? .green : .orange)
             }
-            if !granted {
+            if !granted || partial {
+                if kind == .accessibility, Permissions.supportsScopedAccess {
+                    Text(guide.appControlInstructions)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 8) {
-                    Button(l10n.s.permissionRequest) {
-                        switch kind {
-                        case .accessibility:
-                            permissions.requestAccessibility()
-                        case .screenRecording:
-                            permissions.requestScreenRecording()
-                        case .microphone:
-                            permissions.requestMicrophone()
+                    if !granted {
+                        Button(l10n.s.permissionRequest) {
+                            switch kind {
+                            case .accessibility:
+                                permissions.requestAccessibility()
+                            case .screenRecording:
+                                permissions.requestScreenRecording()
+                            case .microphone:
+                                permissions.requestMicrophone()
+                            }
                         }
                     }
                     Button(l10n.s.permissionOpenSettings) {

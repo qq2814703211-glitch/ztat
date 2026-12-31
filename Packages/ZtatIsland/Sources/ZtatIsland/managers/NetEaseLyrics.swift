@@ -47,7 +47,7 @@ enum NetEaseLyrics {
     ) async throws -> LyricsResolution {
         guard let searchURL = searchURL(title: title, artist: artist) else { return LyricsResolution() }
 
-        let (searchData, searchResponse) = try await session.data(from: searchURL)
+        let (searchData, searchResponse) = try await session.data(for: request(searchURL))
         let searchStatus = (searchResponse as? HTTPURLResponse)?.statusCode
         guard searchStatus == 200 else {
             Logger.log("NetEase lyrics: search HTTP \(searchStatus ?? -1) title=\(title) artist=\(artist) duration=\(duration)", category: .network)
@@ -63,7 +63,7 @@ enum NetEaseLyrics {
         }
         Logger.log("NetEase lyrics: match id=\(song.id) name=\(song.name) duration=\(song.duration) for title=\(title) artist=\(artist) duration=\(duration) songs=\(songs.count)", category: .debug)
 
-        let (lyricData, lyricResponse) = try await session.data(from: lyricURL)
+        let (lyricData, lyricResponse) = try await session.data(for: request(lyricURL))
         let lyricStatus = (lyricResponse as? HTTPURLResponse)?.statusCode
         guard lyricStatus == 200 else {
             Logger.log("NetEase lyrics: lyric HTTP \(lyricStatus ?? -1) id=\(song.id)", category: .network)
@@ -74,6 +74,16 @@ enum NetEaseLyrics {
     }
 
     // MARK: - Requests
+
+    /// A request that neither sends nor keeps cookies. NetEase sets an
+    /// `NMTID` cookie on its responses, and a search that sends it back
+    /// ignores the query and returns whatever is popular, so once the shared
+    /// session had stored it no lookup matched again.
+    static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        return request
+    }
 
     /// Characters allowed unescaped in a query *value*. `urlQueryAllowed` keeps
     /// `&`, `+`, `=` and `/` literal because they are structural in a query --
@@ -92,15 +102,20 @@ enum NetEaseLyrics {
         guard !query.isEmpty,
               let encoded = query.addingPercentEncoding(withAllowedCharacters: queryValueAllowed)
         else { return nil }
-        return URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&limit=10")
+        // Not `/api/search/get/web`: since late November 2026 that answers
+        // with an encrypted `result` string, so no song was ever found and
+        // NetEase -- line and word timing alike -- went silent. The plain
+        // endpoint returns the same results as JSON.
+        return URL(string: "https://music.163.com/api/search/get?s=\(encoded)&type=1&limit=10")
     }
 
     static func lyricURL(songID: Int) -> URL? {
-        // `lv=-1` asks for the current line-synced lyrics; a positive value is
-        // taken as a version the client already holds and can come back with
-        // an empty body. Leaving `kv` and `tv` out keeps the karaoke and
-        // translated variants out of the response, since only the LRC is shown.
-        URL(string: "https://music.163.com/api/song/lyric?id=\(songID)&lv=-1")
+        // `lv=-1` asks for the current line-synced lyrics and `yv=-1` for the
+        // word-by-word ones ("yrc"); a positive value is taken as a version the
+        // client already holds and can come back with an empty body. Leaving
+        // `kv` and `tv` out keeps the karaoke and translated variants out of
+        // the response. The v1 endpoint is the one that serves yrc.
+        URL(string: "https://music.163.com/api/song/lyric/v1?id=\(songID)&lv=-1&yv=-1")
     }
 
     // MARK: - Responses
@@ -125,7 +140,26 @@ enum NetEaseLyrics {
            json["nolyric"] as? Bool == true {
             return LyricsResolution(instrumental: true)
         }
+        // Word timing when NetEase has it, line timing otherwise. A yrc body
+        // that parses to nothing usable -- only blank or credit lines -- must
+        // not hide a good LRC body served beside it.
+        if let yrc = parseWordLyricResponse(data) {
+            let resolution = LyricsResolution(lines: YRCParser.parse(yrc))
+            if resolution.availability != .unavailable { return resolution }
+        }
         return LyricsResolution(lines: parseLyricResponse(data).map(LRCParser.parse) ?? [])
+    }
+
+    /// The word-by-word body, or nil when the track has none.
+    static func parseWordLyricResponse(_ data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["nolyric"] as? Bool != true, json["uncollected"] as? Bool != true,
+              let yrc = json["yrc"] as? [String: Any],
+              let lyric = yrc["lyric"] as? String
+        else { return nil }
+
+        let trimmed = lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// The LRC body, or nil when NetEase says there is none. The text is

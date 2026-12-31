@@ -396,16 +396,14 @@ enum PanelPresentationMapper {
         // so never let it keep claiming a charging state on battery.
         if battery.isConnectedToPower {
             switch chargeToFullNow {
-            case .applying, .chargingToFull, .cancelling:
+            case .applying, .chargingToFull, .chargingToFullWithoutCancel,
+                 .cancelling:
                 return localization.string(.batteryStateCalculatingTimeToFull)
             case .hidden,
                  .available,
                  .failed,
                  .unavailable,
-                 .cancelConfirmationRequired,
-                 .cancelPending,
-                 .cancelFailed,
-                 .cancelLimitChangedConfirmation:
+                 .cancelFailed:
                 break
             }
         }
@@ -523,7 +521,12 @@ enum PanelPresentationMapper {
         let measurements: String?
         let intent: PanelSummaryIntent
         if permissionHidesName {
-            title = wifiSubtitle(wifi, localization: localization)
+            // The local address comes from getifaddrs and needs no Location
+            // permission, so withholding the name must not hide it too (#404).
+            // It trails the connection state because the first line is the row
+            // label, and the second line stays the access invitation.
+            let connectionState = wifiSubtitle(wifi, localization: localization)
+            title = NetworkRowSubtitle.appending(localIPAddress, to: connectionState) ?? connectionState
             subtitle = localization.string(.wifiSummaryNameAccessHint)
             measurements = nil
             intent = wifi.nameAccess == .denied || wifi.nameAccess == .restricted

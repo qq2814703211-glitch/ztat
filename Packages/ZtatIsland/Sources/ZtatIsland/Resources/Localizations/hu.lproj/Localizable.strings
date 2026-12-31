@@ -199,3 +199,6 @@
 "• Liquid Glass: Modern glass effect (macOS 26+)" = "• 리퀴드 글래스: 현대적인 유리 효과 (macOS 26+)";
 "• New feature 1" = "• New feature 1";
 "• Solid Dark/Light/Auto: Opaque backgrounds" = "• 다크/라이트/자동 단색: 불투명 배경";
+"Choose animation to display when ztat is idle. Tap to select, hold to delete custom animations." = "ztat이 유휴 상태일 때 표시할 애니메이션을 선택하세요. 탭하여 선택하고, 길게 눌러 사용자 지정 애니메이션을 삭제할 수 있습니다.";
+"Download detection" = "다운로드 감지";
+"Battery indicator styling" = "배터리 표시기 스타일";

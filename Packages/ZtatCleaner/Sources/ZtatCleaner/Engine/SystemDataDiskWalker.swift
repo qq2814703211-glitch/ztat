@@ -122,114 +122,82 @@ public enum SystemDataDiskWalker {
         timeoutSeconds: TimeInterval = 25,
         skipSubpaths: Set<String> = []
     ) -> DiskWalkMeasurement {
-        let fm = FileManager.default
-        let cleanURL = url.standardizedFileURL
-        guard fm.fileExists(atPath: cleanURL.path) else { return .empty }
+        // ZTAT-PATCH: Walk relative to open descriptors. Descendants can exceed PATH_MAX;
+        // never resolve an alias as a scan root or use a child path to open a different tree.
+        let root = url.standardizedFileURL
+        var rootInfo = stat()
+        guard lstat(root.path, &rootInfo) == 0 else { return .empty }
+        let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeoutSeconds)
+        var links = Set<InodeKey>()
+        var bytes: Int64 = 0
+        var count = 0
+        var latest: Date?
+        var incomplete = false
+        var finished = false
 
-        let keys: [URLResourceKey] = [
-            .isRegularFileKey,
-            .isDirectoryKey,
-            .isSymbolicLinkKey,
-            .totalFileAllocatedSizeKey,
-            .fileAllocatedSizeKey,
-            .fileSizeKey,
-            .linkCountKey,
-            .contentModificationDateKey,
-            .volumeIdentifierKey
-        ]
-
-        // Single file or symlink fast path
-        if let rootVals = try? cleanURL.resourceValues(forKeys: Set(keys)),
-           rootVals.isSymbolicLink == true || rootVals.isDirectory != true {
-            let bytes = Int64(rootVals.totalFileAllocatedSize ?? rootVals.fileAllocatedSize ?? rootVals.fileSize ?? 0)
-            return DiskWalkMeasurement(
-                bytes: bytes,
-                fileCount: 1,
-                newestModified: rootVals.contentModificationDate,
-                stalled: false
-            )
+        func add(_ info: stat) {
+            let time = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
+            latest = max(latest ?? time, time)
+            guard info.st_mode & S_IFMT == S_IFREG else { return }
+            if info.st_nlink > 1 {
+                let key = InodeKey(device: UInt64(bitPattern: Int64(info.st_dev)), inode: info.st_ino)
+                guard links.insert(key).inserted else { return }
+            }
+            // One allocated block count per inode, not the logical size of sparse files.
+            bytes += max(0, info.st_blocks) * 512
+            count += 1
         }
 
-        let startVolume = volumeIdentifier(of: cleanURL)
-        let deadline = Date().addingTimeInterval(max(2, timeoutSeconds))
-        var seenInodes = Set<InodeKey>()
-        var totalBytes: Int64 = 0
-        var fileCount = 0
-        var newestDate: Date?
-        var stalled = false
-
-        guard let enumerator = fm.enumerator(
-            at: cleanURL,
-            includingPropertiesForKeys: keys,
-            options: [],
-            errorHandler: { _, _ in true }
-        ) else {
-            return .empty
-        }
-
-        var ticks = 0
-        for case let child as URL in enumerator {
-            ticks += 1
-            if ticks & 0xFF == 0 {
-                if Task.isCancelled { return .empty }
-                if Date() > deadline {
-                    stalled = true
-                    break
+        func descend(_ fd: Int32, parent: String) {
+            guard fd >= 0 else { incomplete = true; return }
+            var opened = stat()
+            guard fstat(fd, &opened) == 0, opened.st_dev == rootInfo.st_dev,
+                  let stream = fdopendir(fd) else {
+                close(fd)
+                incomplete = true
+                return
+            }
+            defer { closedir(stream) }
+            while !finished {
+                if Task.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline {
+                    incomplete = true
+                    finished = true
+                    return
                 }
-            }
-
-            if !skipSubpaths.isEmpty {
-                let childPath = child.standardizedFileURL.path
-                if skipSubpaths.contains(childPath) {
-                    enumerator.skipDescendants()
-                    continue
+                errno = 0
+                guard let entry = readdir(stream) else {
+                    if errno == EINTR { continue }
+                    if errno != 0 { incomplete = true }
+                    return
                 }
-            }
-
-            guard let vals = try? child.resourceValues(forKeys: Set(keys)) else { continue }
-
-            // Never follow symlinks into external trees
-            if vals.isSymbolicLink == true {
-                if vals.isDirectory == true { enumerator.skipDescendants() }
-                continue
-            }
-
-            // Never cross mount boundaries (e.g. mounted .dmg or FUSE inside a scanned tree)
-            if let startVolume,
-               let childVol = vals.volumeIdentifier as? NSObject,
-               !startVolume.isEqual(childVol) {
-                if vals.isDirectory == true { enumerator.skipDescendants() }
-                continue
-            }
-
-            if let mod = vals.contentModificationDate {
-                if newestDate == nil || mod > newestDate! {
-                    newestDate = mod
-                }
-            }
-
-            guard vals.isRegularFile == true else { continue }
-
-            // Deduplicate hard-linked files by (st_dev, st_ino)
-            if let links = vals.linkCount, links > 1 {
-                if let key = inodeKey(forPath: child.path) {
-                    if !seenInodes.insert(key).inserted {
-                        continue
+                let length = Int(entry.pointee.d_namlen)
+                withUnsafePointer(to: &entry.pointee.d_name) { field in
+                    field.withMemoryRebound(to: CChar.self, capacity: length + 1) { name in
+                        if name[0] == 46 && (length == 1 || (length == 2 && name[1] == 46)) { return }
+                        let path = skipSubpaths.isEmpty ? "" : (parent == "/" ? "/" : parent + "/") + String(cString: name)
+                        guard !skipSubpaths.contains(path) else { return }
+                        var info = stat()
+                        guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                            if errno != ENOENT { incomplete = true }
+                            return
+                        }
+                        guard info.st_dev == rootInfo.st_dev, info.st_mode & S_IFMT != S_IFLNK else { return }
+                        add(info)
+                        if info.st_mode & S_IFMT == S_IFDIR {
+                            descend(openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), parent: path)
+                        }
                     }
                 }
             }
-
-            let size = Int64(vals.totalFileAllocatedSize ?? vals.fileAllocatedSize ?? vals.fileSize ?? 0)
-            totalBytes += max(0, size)
-            fileCount += 1
         }
 
-        return DiskWalkMeasurement(
-            bytes: totalBytes,
-            fileCount: fileCount,
-            newestModified: newestDate,
-            stalled: stalled
-        )
+        switch rootInfo.st_mode & S_IFMT {
+        case S_IFDIR: descend(open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), parent: root.path)
+        case S_IFREG: add(rootInfo)
+        default: return .empty
+        }
+        if Task.isCancelled { return .empty }
+        return DiskWalkMeasurement(bytes: bytes, fileCount: count, newestModified: latest, stalled: incomplete)
     }
 
     /// Computes `(st_dev, st_ino)` via `lstat(2)` without following symlinks.

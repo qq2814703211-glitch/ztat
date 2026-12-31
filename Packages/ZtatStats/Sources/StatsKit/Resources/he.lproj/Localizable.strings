@@ -90,6 +90,7 @@
 "Uninstall" = "הסר התקנה"; // translategemma:4b
 "Uninstalling…" = "מסיר התקנה…";
 "Could not confirm automatic fan control" = "לא ניתן היה לוודא שבקרת המאווררים אוטומטית";
+"Reopen Stats to retry the fan helper update." = "כדי לנסות שוב לעדכן את עוזר המאווררים, יש לפתוח שוב את Stats.";
 "Fans may still be in manual mode. Remove the fan helper anyway?" = "ייתכן שהמאווררים עדיין במצב ידני. האם להסיר את כלי העזר למאוורר בכל זאת?";
 "Could not uninstall fan helper" = "לא ניתן היה להסיר את כלי העזר למאוורר";
 "1 sec" = "1 שנייה"; // gemma4:31b
@@ -102,6 +103,9 @@
 "60 sec" = "60 שניות"; // translategemma:4b
 "Eject" = "הוצאה"; // qwen3.8:27b
 "Enable" = "הפעלה"; // qwen3.8:27b
+"History" = "היסטוריה"; // gpt-6
+"Search" = "חיפוש"; // gpt-6
+"No results" = "אין תוצאות"; // gpt-6
 
 // Setup
 "Stats Setup" = "הגדרות Stats"; // gemma4:31b
@@ -182,6 +186,7 @@
 "Choose file" = "בחר קובץ"; // translategemma:4b
 "Stress tests" = "בדיקות מאמץ"; // gemma4:31b
 "Keep the menubar items position" = "לשמור על מיקום פריטי סרגל התפריט"; // qwen3.8:27b
+"Keep notifications after recovery" = "לשמור התראות לאחר שהערכים חוזרים לטווח התקין";
 
 // Dashboard
 "Serial number" = "מספר סריאלי";
@@ -248,10 +253,16 @@
 "Custom..." = "מותאם אישית...";
 "Icon widget" = "ווידג'ט סמל";
 "Animate icon" = "הנפשת הסמל";
+"Date widget" = "תאריך";
+"Weekday" = "יום בשבוע";
+"Hidden" = "מוסתר";
+"Above" = "מעל";
+"Below" = "מתחת";
 
 // Module Kit
 "Open module settings" = "פתח/י הגדרות מודל";
 "Update interval" = "מרווח עדכון";
+"Live" = "בזמן אמת";
 "Usage history" = "היסטוריית שימוש";
 "Details" = "פרטים";
 "Top processes" = "תהליכים מובילים";
@@ -281,8 +292,6 @@
 
 // CPU
 "CPU usage" = "שימוש המעבד";
-"CPU temperature" = "טמפרטורת המעבד";
-"CPU frequency" = "תדירות המעבד";
 "System" = "מערכת";
 "User" = "משתמש";
 "Idle" = "מושהה";
@@ -324,21 +333,14 @@
 "GPU utilization" = "GPU ניצול";
 "Model" = "דגם";
 "Status" = "מצב";
-"Utilization" = "ניצול";
-"Renderer utilization" = "ניצול רנדור";
-"Tiler utilization" = "ניצול ריצוף";
 "GPU usage threshold" = "סף שימוש ב-GPU"; // gemma4:31b
 "GPU usage is" = "שימוש ב-GPU הוא %0"; // gemma4:31b
 "ANE utilization" = "ניצול ANE"; // qwen3.8:27b
-"ANE utilization history" = "היסטוריית ניצול ANE"; // qwen3.8:27b
-"FPS history" = "היסטוריית FPS"; // qwen3.8:27b
-"GPU utilization history" = "היסטוריית ניצול GPU"; // qwen3.8:27b
 "Memory usage history" = "היסטוריית שימוש בזיכרון";
 
 // RAM
 "Memory usage" = "שימוש בזכרון";
 "Memory pressure" = "לחץ בזיכרון";
-"Total" = "כולל";
 "Used" = "בשימוש";
 "App" = "אפליקציה";
 "Wired" = "חוטי";
@@ -432,6 +434,8 @@
 "Public IP" = "כתובת רשת ציבורית";
 "Local IP" = "כתובת רשת מקומית";
 "Interface" = "ממשק";
+"Up" = "מופעל";
+"Down" = "מושבת";
 "Physical address" = "כתובת פיזית";
 "Refresh" = "רענן";
 "Network interface" = "ממשק רשת";
@@ -443,11 +447,14 @@
 "Reset data usage" = "אפס את השימוש בנתונים";
 "VPN mode" = "VPN מצב";
 "Standard" = "סטנדרט"; // gemma4:31b
+"Wi-Fi standard" = "תקן Wi-Fi";
 "Security" = "הצפנה"; // gemma4:31b
 "Channel" = "ערוץ"; // translategemma:4b
 "Autodetection" = "זיהוי אוטומטי"; // translategemma:4b
 "Widget activation threshold" = "סף הפעלת הווידג'ט"; // gemma4:31b
 "Internet connection" = "חיבור לאינטרנט"; // translategemma:4b
+"Online" = "מקוון";
+"Offline" = "לא מקוון";
 "Connectivity host" = "מארח קישוריות"; // gemma4:31b
 "Leave empty to disable the check" = "השאר ריק כדי לבטל את הבדיקה"; // gemma4:31b
 "Connectivity history" = "היסטוריית קישוריות"; // gemma4:31b
@@ -457,6 +464,7 @@
 "Every 24 hours" = "כל 24 שעות"; // gemma4:31b
 "Last reset" = "איפוס אחרון לפני %0"; // gemma4:31b
 "Latency" = "שיהוי"; // gemma4:31b
+"Jitter" = "שונות בהשהיה";
 "Address" = "כתובת"; // translategemma:4b
 "WiFi network" = "רשת WiFi"; // gemma4:31b
 "Local IP changed" = "כתובת ה-IP המקומית השתנתה"; // translategemma:4b
@@ -470,6 +478,7 @@
 "Noise" = "רעש"; // qwen3.8:27b
 "Signal" = "איתות"; // qwen3.8:27b
 "Speed" = "מהירות"; // qwen3.8:27b
+"Link speed" = "מהירות הקישור";
 "Network interface changed" = "ממשק הרשת השתנה"; // qwen3.8:27b
 "WiFi network changed" = "רשת WiFi השתנתה"; // qwen3.8:27b
 "This will be visible in the text widget" = "זה יתראה בוידג'ט הטקסט"; // qwen3.8:27b
@@ -516,6 +525,7 @@
 "Bluetooth threshold" = "סף Bluetooth"; // qwen3.8:27b
 
 // Clock
+"Clocks" = "שעונים";
 "Time zone" = "אזור זמן"; // translategemma:4b
 "Local" = "מקומי"; // gemma4:31b
 "Calendar" = "לוח שנה"; // gemma4:31b
@@ -525,6 +535,7 @@
 "Delete selected clock" = "מחק את השעון הנבחר"; // translategemma:4b
 "Help with datetime format" = "עזרה בפורמט תאריך ושעה"; // translategemma:4b
 "Sync with NTP server" = "סנכרון עם שרת NTP"; // translategemma:4b
+"Clock to show" = "שעון להצגה";
 "Previous month" = "החודש הקודם"; // gemma4:31b
 "Next month" = "החודש הבא"; // gemma4:31b
 

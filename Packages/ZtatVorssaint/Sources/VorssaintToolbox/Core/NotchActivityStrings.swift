@@ -48,7 +48,8 @@ struct NotchActivityStrings {
 extension FeatureStrings {
     static func notchActivities(_ language: AppLanguage) -> NotchActivityStrings {
         switch language {
-        case .enUS: return NotchActivityStrings(
+        // ZTAT-PATCH: Unmounted compatibility strings use English for new locales.
+        case .ca, .cs, .nl, .enUS: return NotchActivityStrings(
             timer: "Timer",
             timerDescription: "Timers, a stopwatch and focused work sessions in the Dynamic Island.",
             pomodoro: "Pomodoro",

@@ -29,6 +29,8 @@ struct DynamicIslandHeader: View {
     @ObservedObject var shelfState = ShelfStateViewModel.shared
     @ObservedObject var timerManager = TimerManager.shared
     @ObservedObject var doNotDisturbManager = DoNotDisturbManager.shared
+    @ObservedObject var screenCleaningManager = ScreenCleaningManager.shared
+    @ObservedObject var keyboardCleaningManager = KeyboardCleaningManager.shared
     @ObservedObject var caffeinateManager = CaffeinateManager.shared
     @State private var showClipboardPopover = false
     @State private var showColorPickerPopover = false
@@ -41,11 +43,15 @@ struct DynamicIslandHeader: View {
     @Default(.showColorPickerIcon) var showColorPickerIcon
     @Default(.enableCaffeinate) var enableCaffeinate
     @Default(.showCaffeinateIcon) var showCaffeinateIcon
+    @Default(.showScreenCleaningIcon) var showScreenCleaningIcon
+    @Default(.showKeyboardCleaningIcon) var showKeyboardCleaningIcon
     @Default(.clipboardDisplayMode) var clipboardDisplayMode
+    @Default(.clipboardProvider) var clipboardProvider
     @Default(.showBatteryIndicator) var showBatteryIndicator
     @Default(.showBatteryPercentInside) var showBatteryPercentInside
     @Default(.showMinimalisticBatteryIndicator) var showMinimalisticBatteryIndicator
     @Default(.enableMinimalisticUI) var enableMinimalisticUI
+    @Default(.tabBarPosition) var tabBarPosition
     
     /// Point size per symbol, so the row reads as one size.
     ///
@@ -82,7 +88,9 @@ struct DynamicIslandHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack {
-                if !enableMinimalisticUI {
+                // With the tab bar on the left it is drawn beside the content
+                // instead, so the header keeps only its trailing controls.
+                if !enableMinimalisticUI && tabBarPosition == .top {
                     let shouldShowTabs = coordinator.alwaysShowTabs || vm.notchState == .open || !shelfState.items.isEmpty
                     if shouldShowTabs {
                         TabSelectionView()
@@ -99,8 +107,7 @@ struct DynamicIslandHeader: View {
             if vm.notchState == .open {
                 let spacerWidth = min(vm.closedNotchSize.width, 300)
                 Rectangle()
-                    .fill(enableMinimalisticUI ? .clear : (NSScreen.screens
-                        .first(where: { $0.localizedName == coordinator.selectedScreen })?.safeAreaInsets.top ?? 0 > 0 ? .black : .clear))
+                    .fill(enableMinimalisticUI ? .clear : (NSScreen.screen(named: coordinator.selectedScreen)?.safeAreaInsets.top ?? 0 > 0 ? .black : .clear))
                     .frame(width: spacerWidth)
                     .mask {
                         NotchShape()
@@ -128,8 +135,15 @@ struct DynamicIslandHeader: View {
                     
                     if Defaults[.enableClipboardManager]
                         && showClipboardIcon
-                        && clipboardDisplayMode != .separateTab {
+                        // With an external provider the icon is the way into that app,
+                        // so it stays put no matter which built-in display mode is set.
+                        // (`clipboardProvider` is observed so this re-evaluates on change.)
+                        && (ClipboardProviderManager.resolvedProvider.isExternal
+                            || clipboardDisplayMode != .separateTab) {
                         Button(action: {
+                            // An external clipboard app takes the tap instead of Atoll's own UI.
+                            if ClipboardProviderManager.handleClipboardTrigger() { return }
+
                             // Switch behavior based on display mode
                             switch clipboardDisplayMode {
                             case .panel:
@@ -168,7 +182,8 @@ struct DynamicIslandHeader: View {
                             }
                         }
                         .onAppear {
-                            if Defaults[.enableClipboardManager] && !clipboardManager.isMonitoring {
+                            // Skip polling while another app owns the clipboard history.
+                            if ClipboardProviderManager.usesBuiltInClipboard && !clipboardManager.isMonitoring {
                                 clipboardManager.startMonitoring()
                             }
                         }
@@ -271,6 +286,33 @@ struct DynamicIslandHeader: View {
                         }
                     }
 
+                    // Cleaning quick toggles (opt-in)
+                    if showScreenCleaningIcon {
+                        QuickToggleButton(
+                            isActive: screenCleaningManager.isActive,
+                            help: "Clean screen",
+                            action: { screenCleaningManager.toggle() }
+                        ) {
+                            headerGlyph(
+                                "sparkles.tv.fill",
+                                color: screenCleaningManager.isActive ? .accentColor : .white
+                            )
+                        }
+                    }
+
+                    if showKeyboardCleaningIcon {
+                        QuickToggleButton(
+                            isActive: keyboardCleaningManager.isActive,
+                            help: "Clean keyboard",
+                            action: { keyboardCleaningManager.toggle() }
+                        ) {
+                            headerGlyph(
+                                "keyboard.badge.eye",
+                                color: keyboardCleaningManager.isActive ? .accentColor : .white
+                            )
+                        }
+                    }
+
                     if Defaults[.settingsIconInNotch] {
                         Button(action: {
                             // ZTAT-PATCH: Open unified ztat Settings directly to Dynamic Island General section.
@@ -346,6 +388,7 @@ struct DynamicIslandHeader: View {
         .onChange(of: coordinator.shouldToggleClipboardPopover) { _ in
             // Only toggle if clipboard is enabled
             if Defaults[.enableClipboardManager] {
+                if ClipboardProviderManager.handleClipboardTrigger() { return }
                 switch clipboardDisplayMode {
                 case .panel:
                     ClipboardPanelManager.shared.toggleClipboardPanel()
@@ -403,6 +446,29 @@ private extension DynamicIslandHeader {
             && Defaults[.showClipboardIcon]
             && Defaults[.showColorPickerIcon]
             && Defaults[.enableTimerFeature]
+    }
+}
+
+/// Quick toggle button in the notch: same capsule styling as the existing camera/clipboard/color-picker
+/// buttons, just with an added "active" highlight state.
+private struct QuickToggleButton<Glyph: View>: View {
+    let isActive: Bool
+    let help: LocalizedStringKey
+    let action: () -> Void
+    @ViewBuilder let glyph: Glyph
+
+    var body: some View {
+        Button(action: action) {
+            Capsule()
+                .fill(.black)
+                .frame(width: 30, height: 30)
+                .overlay { glyph }
+        }
+        .buttonStyle(PlainButtonStyle())
+        .help(help)
+        // The active state is conveyed only by icon color, which VoiceOver can't hear; add a
+        // selected trait so it announces the toggle state.
+        .accessibilityAddTraits(isActive ? [.isSelected] : [])
     }
 }
 

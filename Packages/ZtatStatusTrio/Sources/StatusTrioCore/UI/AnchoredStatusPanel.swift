@@ -36,10 +36,10 @@ final class AnchoredStatusPanel: NSPanel {
     /// handler consumed the key, for example to close an attached detail first.
     var onUnhandledEscape: (() -> Bool)?
 
-    /// Called once when the panel's fade-in begins. The controller uses it to
-    /// start an attached detail's fade at the same moment, so a restored group
-    /// appears as one surface.
-    var onRevealBegin: (() -> Void)?
+    /// Called once when the panel's reveal begins, with whether that reveal is
+    /// animated. The controller uses it to start an attached detail's fade at
+    /// the same moment, so a restored group appears as one surface.
+    var onRevealBegin: ((Bool) -> Void)?
 
     /// Called for a mouse-down delivered inside this panel. The controller uses
     /// it to turn a hover-opened group into the normal click presentation.
@@ -96,11 +96,21 @@ final class AnchoredStatusPanel: NSPanel {
     /// extending out of the menu bar rather than blinking on.
     enum RevealStyle {
         case fade
+        /// A small downward travel, shared with the detail, used when the user
+        /// picks the drop animation for the click/shortcut path.
+        case drop
+        /// A short horizontal travel from the anchor, used for the slide
+        /// animation.
+        case slide
+        /// A very short fade.
+        case quick
         /// Hover with the attached detail window visible: a slightly longer
         /// fade, shared with the detail, so the two windows stay in step and
         /// no frame movement can make the detail chase the summary.
         case hoverFade
         case hoverDrop
+        /// No transition: the panel and its detail appear at once.
+        case none
     }
 
     /// Set by `show` between ordering the window in transparent and revealing it
@@ -108,6 +118,24 @@ final class AnchoredStatusPanel: NSPanel {
     private var pendingReveal = false
     private var pendingRevealStyle: RevealStyle = .fade
     private var hasNotifiedReveal = false
+    /// Non-zero while a reveal drop/slide animation is moving the window frame.
+    /// A content measurement that arrives before it settles must retarget the
+    /// running animation; otherwise the animation's final frame write snaps
+    /// the panel back to its initial, shorter measurement and the taller
+    /// content never grows the window.
+    private var revealFrameAnimationToken = 0
+    private var revealFrameAnimationDuration: TimeInterval = 0
+    /// Whether the current presentation already chose its starting alpha. The
+    /// summary owner resets it when a new group presentation begins, so a
+    /// resize notification cannot restart the reveal.
+    private var hasStartedDetailPresentation = false
+
+    /// Marks the start of a new group presentation. The next `showAsDetail`
+    /// then decides the starting alpha; later syncs leave it alone.
+    func beginDetailPresentation() {
+        hasStartedDetailPresentation = false
+    }
+
     /// Lock the actual selected side for this presentation. Intermediate layout
     /// heights cannot flip it; only a placement-environment change renews it.
     private var lockedResizeAnchor: StatusPanelAnchor?
@@ -231,8 +259,16 @@ final class AnchoredStatusPanel: NSPanel {
             // A replaced host can still finish a delayed layout pass. Only the
             // content that is installed now may drive the window (issue #259).
             guard self.isCurrentContentHost(hostingController) else { return }
-            // ZTAT-PATCH: Keep panel width pinned to parameterized panelWidth.
-            self.requestContentSize(NSSize(width: self.panelWidth, height: self.layoutMetrics.contentHeight ?? size.height))
+            // The fills-window scroll area accepts any proposed height, so an
+            // unbounded `sizeThatFits` can report infinity. Never pass that to
+            // the window: `cappedContentSize` would clamp it to the whole
+            // screen budget and leave the summary top-aligned above a blank
+            // area on its first open. Use the measured natural height when we
+            // have one; otherwise wait for `measure(contentHeight:)`.
+            guard let height = self.layoutMetrics.contentHeight ?? Self.finiteHeight(size.height) else {
+                return
+            }
+            self.requestContentSize(NSSize(width: self.panelWidth, height: height))
         }
         invalidateContentMeasurement = { [weak hostingController] in
             guard let hostingController else { return }
@@ -288,6 +324,8 @@ final class AnchoredStatusPanel: NSPanel {
         // full, off-screen height (#237).
         updateLayoutMetrics()
         installShowObservers()
+        revealFrameAnimationToken = 0
+        revealFrameAnimationDuration = 0
 
         if let content = contentViewController as? StatusPanelContentViewController {
             // Touching `view` loads it; macOS 13 has no `loadViewIfNeeded`.
@@ -325,20 +363,28 @@ final class AnchoredStatusPanel: NSPanel {
     /// Shows this panel as the attached detail window beside the summary.
     /// Placement comes from `StatusPanelDetailPlacement`; the window only
     /// sizes itself to its measured content and keeps its top edge.
-    func showAsDetail(in placement: StatusPanelDetailPlacement.Placement) {
-        let wasVisible = isVisible
+    /// `revealingWithSummary` starts the detail fully transparent so the
+    /// summary's reveal fade can bring both windows in on the same clock. When
+    /// the summary is already on screen (a detail switch), it shows at once.
+    func showAsDetail(
+        in placement: StatusPanelDetailPlacement.Placement,
+        revealingWithSummary: Bool
+    ) {
+        // A repeated sync while the group is opening (the summary resizes, a
+        // screen notification fires) must not restart the reveal. Only the
+        // first sync of a presentation, marked by the summary owner, decides
+        // the starting alpha.
         detailPlacement = placement
         anchor = nil
         anchorView = nil
         anchorRectInView = .zero
         updateLayoutMetrics()
         installShowObservers()
-        if let content = contentViewController as? StatusPanelContentViewController {
-            _ = content.view
-            content.view.layoutSubtreeIfNeeded()
-            applyInitialContentSize()
+        settleDetailLayout()
+        if !hasStartedDetailPresentation {
+            hasStartedDetailPresentation = true
+            alphaValue = revealingWithSummary ? 0 : 1
         }
-        alphaValue = wasVisible ? 1 : 0
         layoutMetrics.setPresented(true)
         if avoidsOrderFrontRegardlessForTesting {
             orderFront(nil)
@@ -348,11 +394,40 @@ final class AnchoredStatusPanel: NSPanel {
         invalidateShadow()
     }
 
-    /// Fades the attached detail in with the same curve as the summary, so a
-    /// restored group appears as one surface instead of one window after the
-    /// other.
+    /// Lays the detail content out once more while the window is still
+    /// transparent, so the reveal uses the height the group will keep instead
+    /// of the first, incomplete measurement.
+    private func settleDetailLayout() {
+        guard let content = contentViewController as? StatusPanelContentViewController else {
+            return
+        }
+        _ = content.view
+        content.view.layoutSubtreeIfNeeded()
+        applyInitialContentSize()
+    }
+
+    /// Applies the reveal opacity inside the caller's animation group. The
+    /// summary reveal already runs with `allowsImplicitAnimation`, so setting
+    /// the value here commits in the same transaction and both windows change
+    /// opacity on the same frame instead of starting a second animation.
+    func revealDetailInGroup(animated: Bool = true) {
+        guard isVisible else { return }
+        settleDetailLayout()
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            alphaValue = 1
+            return
+        }
+        // `animator()` inside the summary's animation group animates with that
+        // group's duration and commits in the same transaction; a plain
+        // assignment would make the window opaque at once.
+        animator().alphaValue = 1
+    }
+
+    /// Fades the attached detail in with the same curve as the summary, for
+    /// presentations that are not driven by the summary's own reveal.
     func revealDetail(duration: TimeInterval = 0.08) {
         guard isVisible else { return }
+        settleDetailLayout()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             alphaValue = 1
             return
@@ -361,16 +436,22 @@ final class AnchoredStatusPanel: NSPanel {
             context.duration = duration
             context.allowsImplicitAnimation = true
             self.animator().alphaValue = 1
+        } completionHandler: {
+            Task { @MainActor [weak self] in
+                guard let self, self.isVisible, self.alphaValue < 1 else { return }
+                self.alphaValue = 1
+            }
         }
     }
 
     /// Hides the attached detail without running the close callback. Used when
     /// the route changes or the setting turns the side panel off.
     func hideDetail() {
-        guard isVisible else { return }
         detailPlacement = nil
+        hasStartedDetailPresentation = false
         detailResizeCoordinator.cancel()
         layoutMetrics.setPresented(false)
+        guard isVisible else { return }
         orderOut(nil)
     }
 
@@ -388,16 +469,20 @@ final class AnchoredStatusPanel: NSPanel {
         pendingRevealStyle = .fade
         contentViewController?.view.layoutSubtreeIfNeeded()
         applyInitialContentSize()
-        notifyRevealBegin()
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        if style == .none || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            notifyRevealBegin(animated: false)
             alphaValue = 1
             return
         }
+        // The reveal callback runs inside the same animation group that fades
+        // the summary, so both windows' opacity changes commit in one
+        // transaction and start on the same frame.
         switch style {
         case .fade:
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.08
                 context.allowsImplicitAnimation = true
+                self.notifyRevealBegin()
                 self.animator().alphaValue = 1
             }
         case .hoverFade:
@@ -405,9 +490,10 @@ final class AnchoredStatusPanel: NSPanel {
                 context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 context.allowsImplicitAnimation = true
+                self.notifyRevealBegin()
                 self.animator().alphaValue = 1
             }
-        case .hoverDrop:
+        case .drop, .hoverDrop:
             // Start a few points higher, nearer the menu-bar icon, and settle
             // down while fading in. The first frame is still fully transparent,
             // so the offset never paints a jump.
@@ -415,20 +501,103 @@ final class AnchoredStatusPanel: NSPanel {
             var startFrame = settledFrame
             startFrame.origin.y += 10
             setFrame(startFrame, display: false)
-            NSAnimationContext.runAnimationGroup { context in
+            let token = beginRevealFrameAnimation(duration: 0.18)
+            NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 context.allowsImplicitAnimation = true
+                self.notifyRevealBegin()
                 self.animator().setFrame(settledFrame, display: true)
                 self.animator().alphaValue = 1
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.finishRevealFrameAnimation(token)
+                }
+            })
+        case .slide:
+            // Start a little to the outer side of the anchor and settle in, so
+            // the panel reads as sliding out of the menu-bar item. The detail
+            // follows its own side of the summary.
+            let settledFrame = frame
+            var startFrame = settledFrame
+            let offsetX: CGFloat
+            switch detailPlacement?.side {
+            case .left:
+                offsetX = -18
+            case .right:
+                offsetX = 18
+            case nil:
+                let anchorMidX = anchor?.screenRect.midX ?? settledFrame.midX
+                offsetX = settledFrame.midX >= anchorMidX ? 18 : -18
             }
+            startFrame.origin.x += offsetX
+            setFrame(startFrame, display: false)
+            let token = beginRevealFrameAnimation(duration: 0.16)
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                context.allowsImplicitAnimation = true
+                self.notifyRevealBegin()
+                self.animator().setFrame(settledFrame, display: true)
+                self.animator().alphaValue = 1
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.finishRevealFrameAnimation(token)
+                }
+            })
+        case .quick:
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.05
+                context.allowsImplicitAnimation = true
+                self.notifyRevealBegin()
+                self.animator().alphaValue = 1
+            }
+        case .none:
+            // Handled above; the switch only needs to stay exhaustive.
+            alphaValue = 1
         }
     }
 
-    private func notifyRevealBegin() {
+    private func notifyRevealBegin(animated: Bool = true) {
         guard !hasNotifiedReveal else { return }
         hasNotifiedReveal = true
-        onRevealBegin?()
+        onRevealBegin?(animated)
+    }
+
+    private func beginRevealFrameAnimation(duration: TimeInterval) -> Int {
+        revealFrameAnimationDuration = duration
+        revealFrameAnimationToken &+= 1
+        return revealFrameAnimationToken
+    }
+
+    private func finishRevealFrameAnimation(_ token: Int) {
+        guard revealFrameAnimationToken == token else { return }
+        revealFrameAnimationToken = 0
+        revealFrameAnimationDuration = 0
+    }
+
+    /// Retargets the in-flight reveal drop/slide animation to a new measured
+    /// frame. A plain `setFrame` is overwritten when the original animation
+    /// completes, so the corrected height would be lost for good once the
+    /// content has already reported its final measurement.
+    private func retargetRevealFrameAnimation(to target: NSRect) {
+        guard revealFrameAnimationToken != 0 else {
+            setFrame(target, display: false)
+            return
+        }
+        revealFrameAnimationToken &+= 1
+        let token = revealFrameAnimationToken
+        let duration = revealFrameAnimationDuration
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            context.allowsImplicitAnimation = true
+            self.animator().setFrame(target, display: false)
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.finishRevealFrameAnimation(token)
+            }
+        })
     }
 
     override func performClose(_ sender: Any?) {
@@ -444,6 +613,8 @@ final class AnchoredStatusPanel: NSPanel {
         detailResizeCoordinator.cancel()
         pendingReveal = false
         pendingRevealStyle = .fade
+        revealFrameAnimationToken = 0
+        revealFrameAnimationDuration = 0
         lockedResizeAnchor = nil
         lockedResizeFrame = nil
         lockedResizeEdge = nil
@@ -477,6 +648,14 @@ final class AnchoredStatusPanel: NSPanel {
 
     // MARK: - Placement
 
+    /// The height the last presentation of this detail kept, as a first-frame
+    /// floor. A detail page fills in part of its content asynchronously (the
+    /// energy ranking, a slow reader's rows), so its very first measurement is
+    /// short; opening at that height and then growing reads as the side window
+    /// arriving later than the summary. Holding the remembered height until the
+    /// real measurement catches up keeps both windows on the same clock.
+    var detailHeightFloor: CGFloat?
+
     /// Sizes the window from the content's current natural measurement, capped
     /// to the screen budget, without a display pass (#237).
     private func applyInitialContentSize() {
@@ -487,12 +666,13 @@ final class AnchoredStatusPanel: NSPanel {
         // ZTAT-PATCH: Keep initial content width aligned with parameterized panelWidth.
         size.width = panelWidth
         size.height = layoutMetrics.contentHeight ?? size.height
-        guard size.width > 0, size.height > 0 else { return }
+        if let floor = detailHeightFloor { size.height = max(size.height, floor) }
+        guard Self.isFinitePositive(size.width), Self.isFinitePositive(size.height) else { return }
         applyContentFrame(cappedContentSize(size))
     }
 
     private func applyContentSize(_ size: NSSize) {
-        guard size.width > 0, size.height > 0 else { return }
+        guard Self.isFinitePositive(size.width), Self.isFinitePositive(size.height) else { return }
         let capped = cappedContentSize(size)
         let scale = max(backingScaleFactor, 1)
         let rounded = NSSize(width: ceil(capped.width * scale) / scale, height: ceil(capped.height * scale) / scale)
@@ -504,6 +684,8 @@ final class AnchoredStatusPanel: NSPanel {
     /// displayed synchronously: forcing a display here re-enters layout while a
     /// layout pass is still running (issue #259).
     private func applyContentFrame(_ contentSize: NSSize) {
+        guard Self.isFinitePositive(contentSize.width),
+              Self.isFinitePositive(contentSize.height) else { return }
         // Content already presents its intermediate disclosure height. Starting
         // another window animation here would put layout and chrome on different
         // clocks. Apply only the latest coalesced measurement, once per pixel.
@@ -528,6 +710,8 @@ final class AnchoredStatusPanel: NSPanel {
             } else {
                 detailResizeCoordinator.retarget(to: size.height, fromHeight: frame.height)
             }
+        } else if isVisible, revealFrameAnimationToken != 0 {
+            retargetRevealFrameAnimation(to: target)
         } else {
             setFrame(target, display: false)
         }
@@ -632,8 +816,18 @@ final class AnchoredStatusPanel: NSPanel {
     /// measurement on a later main-actor turn instead of resizing during the
     /// layout pass that produced it (issue #259).
     private func requestContentSize(_ size: NSSize) {
-        guard isVisible, size.width > 0, size.height > 0 else { return }
+        guard isVisible,
+              Self.isFinitePositive(size.width),
+              Self.isFinitePositive(size.height) else { return }
         layoutCoordinator.requestContentSize(size)
+    }
+
+    private static func isFinitePositive(_ value: CGFloat) -> Bool {
+        value.isFinite && value > 0
+    }
+
+    private static func finiteHeight(_ value: CGFloat) -> CGFloat? {
+        isFinitePositive(value) ? value : nil
     }
 
     private func handleWindowResize() {
@@ -962,8 +1156,10 @@ final class StatusPanelHostingController<Content: View>: NSHostingController<Con
         let width = view.bounds.width > 0 ? view.bounds.width : view.fittingSize.width
         let proposed = NSSize(width: max(width, 1), height: .greatestFiniteMagnitude)
         let measured = sizeThatFits(in: proposed)
-        let size = measured.width > 0 && measured.height > 0 ? measured : view.fittingSize
-        guard size.width > 0, size.height > 0 else { return }
+        let candidates = [measured, view.fittingSize]
+        guard let size = candidates.first(where: {
+            $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0
+        }) else { return }
         // Compare with a display-pixel tolerance: a re-layout that differs only
         // by a fraction of a physical pixel is the same presented size. Without
         // it a sub-point wobble republishes on every pass and fights the window
@@ -1167,7 +1363,8 @@ final class StatusPanelContentViewController: NSViewController {
     var intrinsicContentSize: NSSize {
         hostingController.view.layoutSubtreeIfNeeded()
         let fitting = hostingController.view.fittingSize
-        if fitting.width > 0, fitting.height > 0 {
+        if fitting.width.isFinite, fitting.height.isFinite,
+           fitting.width > 0, fitting.height > 0 {
             return fitting
         }
         return hostingController.preferredContentSize

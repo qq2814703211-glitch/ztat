@@ -31,6 +31,17 @@ struct PanelAudioDeviceRow: Equatable, Identifiable, Sendable {
     /// unavailable" fallback, so the panel height does not jump when the control
     /// arrives (#354).
     var listeningModeIsBeingDiscovered: Bool = false
+    /// True when this row's hardware is expected to publish a listening-mode
+    /// control even if it has not arrived yet. This is a capability expectation,
+    /// not a layout hold: it feeds the "listening mode unavailable" explanation
+    /// after discovery settles, while the skeleton is owned solely by
+    /// `listeningModeIsBeingDiscovered` (#434).
+    var expectsAirPodsListeningControl: Bool = false
+    /// True for a non-AirPods vendor headset (HUAWEI / Redmi / OPPO) whose
+    /// listening-mode read is still in flight. Those rows have no Spatial /
+    /// Conversation groups, so they hold a plain one-line capsule placeholder
+    /// instead of growing a row when the read settles.
+    var expectsBluetoothListeningControl: Bool = false
 
     var id: PanelAudioDeviceID { key }
 }

@@ -3,15 +3,24 @@ import SwiftUI
 /// Shared "Status & Colors" group for the system battery ring.
 ///
 /// Rendered by both App Icon -> This Mac's Battery and Battery -> Status & Colors.
-/// Both copies bind to the same SettingsStore fields, so editing either one
-/// updates the other (they are a mirror, not two settings).
+/// Both copies edit the same layered fields through the context they are given,
+/// so editing either one updates the other (they are a mirror, not two
+/// settings). The context is what keeps an instance editor from writing the
+/// main icon's copies.
 struct BatteryStatusColorsGroup: View {
-    @ObservedObject var store: SettingsStore
+    @ObservedObject var context: IconEditorContextBox
     let hasBattery: Bool
+    /// Shows the per-row light/dark ring previews and contrast note. The colours
+    /// overview page turns this off so every row keeps one consistent height.
+    var showsReferenceDetails: Bool = true
     @EnvironmentObject private var localization: Localization
 
     var body: some View {
-        SettingsGroup(localization.string(.settingsBatteryGroupColors)) {
+        let monochromeCharging = context.context.monochromeChargingRing ?? !hasBattery
+        SettingsGroup(
+            localization.string(.settingsBatteryGroupColors),
+            revealID: "battery.group.colors"
+        ) {
             // #309: use black/white for the charging / connected state, while
             // Low/High Power Mode and critical keep their own colours. nil means
             // automatic — on by default on a battery-less Mac, off otherwise.
@@ -21,8 +30,8 @@ struct BatteryStatusColorsGroup: View {
                 title: localization.string(.settingsBatteryMonochromeCharging),
                 subtitle: localization.string(.settingsBatteryMonochromeChargingDescription),
                 isOn: Binding(
-                    get: { store.monochromeChargingRing ?? !hasBattery },
-                    set: { store.monochromeChargingRing = $0 }
+                    get: { monochromeCharging },
+                    set: { context.context.monochromeChargingRing = $0 }
                 )
             )
 
@@ -33,12 +42,20 @@ struct BatteryStatusColorsGroup: View {
                 tint: .orange,
                 title: localization.string(.settingsBatteryStatusColors),
                 subtitle: localization.string(.settingsBatteryStatusColorsDescription),
-                isOn: $store.usesBatteryStatusColors
+                isOn: Binding(
+                    get: { context.context.usesBatteryStatusColors },
+                    set: { context.context.usesBatteryStatusColors = $0 }
+                )
             )
 
-            BatteryStatusColorsView(store: store)
+            BatteryStatusColorsView(
+                context: context,
+                monochromeCharging: monochromeCharging,
+                showsReferenceDetails: showsReferenceDetails,
+                showsFooter: false
+            )
 
-            if store.usesBatteryStatusColors {
+            if context.context.usesBatteryStatusColors {
                 SettingsDivider()
 
                 SettingsRow(
@@ -51,8 +68,8 @@ struct BatteryStatusColorsGroup: View {
                     HStack(spacing: 8) {
                         Slider(
                             value: Binding(
-                                get: { store.batteryCriticalThreshold },
-                                set: { store.batteryCriticalThreshold = $0.rounded() }
+                                get: { context.context.batteryCriticalThreshold },
+                                set: { context.context.batteryCriticalThreshold = $0.rounded() }
                             ),
                             in: SettingsStore.batteryCriticalThresholdRange
                         )
@@ -61,15 +78,29 @@ struct BatteryStatusColorsGroup: View {
                         .accessibilityLabel(
                             localization.string(.settingsBatteryCriticalThreshold)
                         )
-                        .accessibilityValue("\(Int(store.batteryCriticalThreshold))%")
+                        .accessibilityValue("\(Int(context.context.batteryCriticalThreshold))%")
 
-                        Text("\(Int(store.batteryCriticalThreshold))%")
+                        Text("\(Int(context.context.batteryCriticalThreshold))%")
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .frame(width: 44, alignment: .trailing)
                     }
                 }
             }
+
+            // Reset action at the very bottom of the card, below the critical
+            // row, matching the monitor colour group's reset row.
+            SettingsDivider()
+            HStack {
+                Button(localization.string(.hardwareMonitorSettingsResetColors)) {
+                    context.context.batteryStatusColors = .standard
+                }
+                .disabled(!context.context.batteryStatusColors.hasOverrides)
+                Spacer()
+            }
+            .padding(.leading, SettingsMetrics.dividerInset)
+            .padding(.trailing, SettingsMetrics.rowPaddingH)
+            .padding(.vertical, SettingsMetrics.rowPaddingV)
         }
     }
 }
