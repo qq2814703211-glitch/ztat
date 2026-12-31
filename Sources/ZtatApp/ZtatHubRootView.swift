@@ -86,10 +86,10 @@ struct ZtatHubRootView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
-                .foregroundStyle(powerGuard.isAnyGuardActive ? powerGuardPillColor : .secondary)
+                .foregroundStyle(powerGuardPillColor)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(powerGuard.isAnyGuardActive ? powerGuardPillColor.opacity(0.14) : Color.primary.opacity(0.06))
+                        .fill(powerGuard.hasGuardSession || powerGuard.needsManualSleepRecovery ? powerGuardPillColor.opacity(0.14) : Color.primary.opacity(0.06))
                 )
             }
             .buttonStyle(.plain)
@@ -155,7 +155,7 @@ struct ZtatHubRootView: View {
                     }
                 }
                 Divider()
-                Button(powerGuard.isAnyGuardActive
+                Button(powerGuard.hasGuardSession
                        ? ZtatL10n.tr("停止保活与合盖锁", "Disable Keep-Awake Guard")
                        : ZtatL10n.tr("一键合盖+远程保活", "Enable Remote-Ready Guard")) {
                     powerGuard.toggleRemoteReadyMode()
@@ -184,6 +184,7 @@ struct ZtatHubRootView: View {
     }
 
     private var powerGuardPillColor: Color {
+        if powerGuard.needsManualSleepRecovery || powerGuard.clamshellProtection == .unavailable { return .orange }
         if powerGuard.isBlackoutActive { return .indigo }
         if powerGuard.isClamshellLocked { return .orange }
         if powerGuard.isIdleKeepAwakeActive { return .green }
@@ -191,9 +192,12 @@ struct ZtatHubRootView: View {
     }
 
     private var powerGuardPillText: String {
+        if powerGuard.needsManualSleepRecovery { return ZtatL10n.tr("休眠待恢复", "Restore Sleep") }
+        if powerGuard.clamshellProtection == .unavailable { return ZtatL10n.tr("合盖未确认", "Lid Unconfirmed") }
+        if powerGuard.clamshellProtection == .checking { return ZtatL10n.tr("合盖确认中", "Checking Lid") }
         if powerGuard.isBlackoutActive { return ZtatL10n.tr("熄屏 0%", "Blackout") }
         if powerGuard.isClamshellLocked { return ZtatL10n.tr("合盖保活", "Clamshell") }
-        if powerGuard.isIdleKeepAwakeActive { return ZtatL10n.tr("保活中", "Awake") }
+        if powerGuard.isIdleKeepAwakeActive { return ZtatL10n.tr("空闲保活", "Idle Awake") }
         return ZtatL10n.tr("默认休眠", "Sleep OK")
     }
 

@@ -13,7 +13,7 @@ private func printUsage() {
       ztat-hold status                 Show hardware lid, kernel SleepDisabled, battery & brightness
       ztat-hold on [--daemon]          Enable clamshell lock + keep-awake (--daemon holds IOKit assertions until Ctrl-C)
       ztat-hold off                    Disable clamshell lock & restore display brightness
-      ztat-hold blackout on|off        Toggle physical 0% backlight blackout (keeps GPU/remote alive)
+      ztat-hold blackout on|off        Toggle 0% built-in backlight without waking a sleeping display
       ztat-hold wake                   Trigger display framebuffer user-activity wake
       ztat-hold install-sudoers        Configure least-privilege passwordless pmset rule (#uid)
       ztat-hold remove-sudoers         Remove passwordless pmset rule
@@ -28,7 +28,8 @@ private func printStatus() {
     let battStr = t.batteryPercentage.map { "\($0)% (\(t.isOnACPower ? "AC" : "Battery"))" } ?? "AC Desktop"
     print("ztat-hold \(ZtatBrand.version) | \(t.osVersion) (\(t.hardwareModel))")
     print("  Lid Closed           : \(t.lidClosed ? "YES" : "NO")")
-    print("  Kernel SleepDisabled : \(t.sleepDisabledKernel ? "YES (clamshell locked)" : "NO (default)")")
+    let kernelState = t.observedSleepDisabled.map { $0 ? "YES (clamshell locked)" : "NO (default)" } ?? "UNKNOWN"
+    print("  Kernel SleepDisabled : \(kernelState)")
     print("  Display Asleep       : \(t.displayAsleep ? "YES" : "NO")")
     print("  Built-in Backlight   : \(brightnessStr)")
     print("  Power / Battery      : \(battStr)")
@@ -52,7 +53,6 @@ case "on", "enable", "start":
         fputs("Error enabling clamshell lock: \(res.error ?? "unknown")\n", stderr)
         exit(1)
     }
-    DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
     if daemon {
         var sysID: IOPMAssertionID = 0
         var dispID: IOPMAssertionID = 0
@@ -67,7 +67,11 @@ case "on", "enable", "start":
             if capturedSysID != 0 { IOPMAssertionRelease(capturedSysID) }
             if capturedDispID != 0 { IOPMAssertionRelease(capturedDispID) }
             DisplayBlackoutEngine.shared.releaseFramebufferWakeAssertion()
-            _ = ClamshellSudoEngine.shared.setSleepDisabledSync(false)
+            let restored = ClamshellSudoEngine.shared.setSleepDisabledSync(false)
+            if !restored.success {
+                fputs("\nClamshell sleep restoration not confirmed: \(restored.error ?? "unknown")\n", stderr)
+                exit(1)
+            }
             print("\nRestored default macOS sleep policy.")
             exit(0)
         }
@@ -77,12 +81,6 @@ case "on", "enable", "start":
         s2.setEventHandler(handler: cleanup)
         s1.resume()
         s2.resume()
-        let keepAlive = DispatchSource.makeTimerSource(queue: .main)
-        keepAlive.schedule(deadline: .now() + 15, repeating: 15, leeway: .seconds(3))
-        keepAlive.setEventHandler {
-            DisplayBlackoutEngine.shared.renewFramebufferWakeAssertion()
-        }
-        keepAlive.resume()
         dispatchMain()
     } else {
         print("Clamshell lock enabled (pmset disablesleep 1).")

@@ -21,8 +21,8 @@ public struct PowerGuardSettingsView: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                         Text(ZtatL10n.tr(
-                            "检测到上次异常退出后系统仍处于合盖不休眠状态。",
-                            "System clamshell sleep is still disabled from a previous unclean exit."
+                            "未能确认已恢复系统合盖休眠。",
+                            "Restoration of normal clamshell sleep has not been confirmed."
                         ))
                         .font(.callout)
                         Spacer()
@@ -41,7 +41,7 @@ public struct PowerGuardSettingsView: View {
                     }
                 }
 
-                Toggle(ZtatL10n.tr("保持远程桌面显存唤醒 (Framebuffer Guard)", "Keep Framebuffer Awake for Remote Desktop"), isOn: $coordinator.keepFramebufferAwake)
+                Toggle(ZtatL10n.tr("物理熄屏时保持已唤醒的画面", "Hold an awake display during blackout"), isOn: $coordinator.keepFramebufferAwake)
                 Toggle(ZtatL10n.tr("合盖时自动关闭内建背光 (0%)", "Auto-Dim Built-in Display on Lid Close"), isOn: $coordinator.autoDimOnLidClose)
                 Toggle(ZtatL10n.tr("仅保活系统时允许屏幕空闲关闭", "Allow Display Sleep During Idle Keep-Awake"), isOn: $coordinator.allowDisplaySleep)
                 Toggle(ZtatL10n.tr("退出 ztat 时恢复系统默认休眠策略", "Restore Default Sleep Policy on Quit"), isOn: $coordinator.restoreSleepOnQuit)
@@ -63,8 +63,8 @@ public struct PowerGuardSettingsView: View {
                 LabeledContent(ZtatL10n.tr("全局快捷键", "Global Hotkey"), value: "⌘⌥B")
                 LabeledContent(ZtatL10n.tr("紧急恢复键", "Emergency Restore"), value: ZtatL10n.tr("Esc / 键盘亮度增键 (F2)", "Esc / Brightness Up (F2)"))
                 Text(ZtatL10n.tr(
-                    "物理熄屏仅将内建屏幕背光归零，不会断电或挂起 GPU；若程序异常退出，下次启动会自动恢复上次保存的亮度。",
-                    "Physical blackout only sets the built-in panel backlight to 0% without sleeping the GPU. Saved brightness is automatically recovered after any unclean exit."
+                    "物理熄屏只关闭内建背光，不会唤醒已睡眠的显示器或改变锁屏。异常退出后，下次启动会尝试恢复保存的亮度。",
+                    "Blackout only dims the built-in backlight. It does not wake sleeping displays or change the lock screen. After an unclean exit, ztat attempts to restore saved brightness."
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)

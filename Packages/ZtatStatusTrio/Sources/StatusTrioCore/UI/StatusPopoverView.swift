@@ -511,14 +511,16 @@ private struct ZtatEmbeddedPowerGuardQuickActionsView: View {
                 registry.toggleIdleKeepAwake()
             }
 
+            let lidUnconfirmed = snap.clamshellProtection == .unavailable
             quickPill(
-                symbol: snap.isClamshellLocked ? "lock.laptopcomputer" : "laptopcomputer",
-                title: ZtatL10n.tr("合盖锁", "Clamshell"),
+                symbol: lidUnconfirmed ? "exclamationmark.triangle" : (snap.isClamshellLocked ? "lock.laptopcomputer" : "laptopcomputer"),
+                title: lidUnconfirmed ? ZtatL10n.tr("合盖未确认", "Lid Unconfirmed") : ZtatL10n.tr("合盖锁", "Clamshell"),
                 active: snap.isClamshellLocked,
                 tint: .orange
             ) {
                 registry.toggleClamshellLock()
             }
+            .help(snap.summaryLabel)
 
             quickPill(
                 symbol: snap.isBlackoutActive ? "moon.fill" : "display",
