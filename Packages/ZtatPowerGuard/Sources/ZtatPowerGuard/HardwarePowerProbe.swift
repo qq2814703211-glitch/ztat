@@ -29,15 +29,15 @@ public final class HardwarePowerProbe: @unchecked Sendable {
 
     public func readRootDomainState() -> (lidClosed: Bool, sleepDisabled: Bool) {
         let observed = readRootDomainObservation()
-        return (observed.lidClosed, observed.sleepDisabled == true)
+        return (observed.lidClosed == true, observed.sleepDisabled == true)
     }
 
-    func readRootDomainObservation() -> (lidClosed: Bool, sleepDisabled: Bool?) {
+    func readRootDomainObservation() -> (lidClosed: Bool?, sleepDisabled: Bool?) {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        guard service != 0 else { return (false, nil) }
+        guard service != 0 else { return (nil, nil) }
         defer { IOObjectRelease(service) }
 
-        let lid = (IORegistryEntryCreateCFProperty(service, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool) ?? false
+        let lid = IORegistryEntryCreateCFProperty(service, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool
         let sleepDisabled = IORegistryEntryCreateCFProperty(service, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool
         return (lid, sleepDisabled)
     }
@@ -80,7 +80,7 @@ public final class HardwarePowerProbe: @unchecked Sendable {
         var t = PowerGuardTelemetry()
         let root = readRootDomainObservation()
         let pwr = readPowerSource()
-        t.lidClosed = root.lidClosed
+        t.observedLidClosed = root.lidClosed
         t.observedSleepDisabled = root.sleepDisabled
         t.displayAsleep = isMainDisplayAsleep()
         t.isOnACPower = pwr.isOnAC
@@ -98,7 +98,7 @@ public final class HardwarePowerProbe: @unchecked Sendable {
             stopObservingLocked()
             onChangeHandler = onChange
 
-            // 1. IOPMrootDomain interest notification (lid open/close, SleepDisabled transitions)
+            // 1. IOPMrootDomain interest notifications (not all SleepDisabled changes notify clients).
             let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
             if rootDomain != 0 {
                 defer { IOObjectRelease(rootDomain) }
@@ -171,7 +171,7 @@ public final class HardwarePowerProbe: @unchecked Sendable {
         DispatchQueue.global(qos: .utility).async {
             for attempt in 0..<maxAttempts {
                 let root = self.readRootDomainObservation()
-                guard root.lidClosed, root.sleepDisabled == false else { return }
+                guard root.lidClosed == true, root.sleepDisabled == false else { return }
                 let domain = IOPMFindPowerManagement(kIOMainPortDefault)
                 if domain != 0 {
                     let kr = IOPMSleepSystem(domain)

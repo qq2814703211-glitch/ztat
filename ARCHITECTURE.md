@@ -87,7 +87,7 @@ Companion CLI: Packages/ZtatPowerGuard/Sources/ZtatPowerGuardCLI (ztat-hold) ─
 12. **零空闲启动**：默认不创建 `AppIcon` 兜底图标、不自动弹出设置窗口。
 
 ### ZtatPowerGuard 引擎优化 (`Packages/ZtatPowerGuard`)
-13. **纯事件驱动零空闲轮询**：使用 `IOServiceAddInterestNotification` (`IOPMrootDomain`) + `IOPSNotificationCreateRunLoopSource` + `NSWorkspace` 通知，彻底消除原版 BudHold 每 2.5 秒在主线程 fork `sudo -n pmset` 并重建整棵菜单树的性能黑洞。
+13. **事件驱动，闭盖保活期间复核内核**：平时使用 `IOServiceAddInterestNotification` (`IOPMrootDomain`)、`IOPSNotificationCreateRunLoopSource` 和 `NSWorkspace` 通知。用户开启、内核确认且闭盖时，约每秒复核盖状态与 `SleepDisabled`；值未变时不刷新界面、不运行命令。发现静默掉值后沿原电量、到期和归属规则限次非交互恢复；不新增空闲防休眠、显示防熄屏或用户活动断言。开盖、停用、系统将睡或退出均停止复核。
 14. **零泄漏断言与崩溃安全恢复**：复用并正确释放 `IOPMAssertionDeclareUserActivity` ID；不再派生易成孤儿进程的 `caffeinate`；落盘记录 `disablesleep` 归属与熄屏前亮度，崩溃重启后自动恢复；采用 `#uid` 最小权限 sudoers（仅放行 `disablesleep 0/1`）+ `visudo -cf` 校验；低电量/到期时调用 `IOPMSleepSystem` 重试确保合盖真休眠；内建屏精确锁定（`CGDisplayIsBuiltin`）+ 三层亮度 API 降级 + Carbon 热键/亮度键无障碍免授权恢复。
 
 ### Vorssaint 精简与内存/CPU 优化 (`Packages/ZtatVorssaint`)

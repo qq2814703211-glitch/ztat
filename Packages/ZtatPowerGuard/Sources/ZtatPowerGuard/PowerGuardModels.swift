@@ -43,7 +43,19 @@ public enum PowerGuardDuration: TimeInterval, CaseIterable, Identifiable, Sendab
 }
 
 public struct PowerGuardTelemetry: Equatable, Sendable {
-    public var lidClosed: Bool = false
+    // Keep an unavailable lid read distinct from an explicit open edge.
+    var observedLidClosed: Bool?
+    private var lidFallback = false
+    public var lidClosed: Bool {
+        get { observedLidClosed ?? lidFallback }
+        set {
+            observedLidClosed = newValue
+            lidFallback = false
+        }
+    }
+    mutating func retainLidIfUnknown(from previous: PowerGuardTelemetry) {
+        lidFallback = observedLidClosed == nil && previous.lidClosed
+    }
     // The absence of a kernel observation is neither confirmed off nor confirmed on.
     public internal(set) var observedSleepDisabled: Bool?
     public var sleepDisabledKernel: Bool {

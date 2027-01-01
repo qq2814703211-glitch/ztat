@@ -91,6 +91,8 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     private var attemptedRepair = false
     private var pendingClamshellWrite: ClamshellWrite?
     private var postHardwareCheck: Task<Void, Never>?
+    private var closedLidWatch: Task<Void, Never>?
+    private var endClosedLidWatchActivity: (() -> Void)?
 
     private struct ClamshellWrite: Equatable {
         let enabled: Bool
@@ -147,7 +149,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
                 self.publishSnapshot()
             }
         }
-        appendLog(ZtatL10n.tr("电源守护引擎已启动（事件驱动零轮询）", "PowerGuard engine started (event-driven)"))
+        appendLog(ZtatL10n.tr("电源守护引擎已启动", "PowerGuard engine started"))
     }
 
     public func stopForTermination() {
@@ -472,6 +474,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         pendingClamshellWrite = nil
         postHardwareCheck?.cancel()
         postHardwareCheck = nil
+        stopClosedLidWatch()
     }
 
     private func requestClamshellWrite(_ request: ClamshellWrite) {
@@ -508,6 +511,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
                 appendLog(request.repair
                     ? ZtatL10n.tr("已重新确认合盖保护", "Clamshell protection restored and verified")
                     : ZtatL10n.tr("内核已确认合盖不休眠", "Kernel confirmed clamshell protection"))
+                if request.repair { ZtatLog.powerGuard.notice("Automatic clamshell repair confirmed: SleepDisabled=ON") }
                 if request.allowPrompt { showToast(ZtatL10n.tr("合盖不休眠已开启", "Clamshell keep-awake enabled")) }
             } else if !request.enabled {
                 appendLog(ZtatL10n.tr("内核已确认恢复合盖休眠", "Kernel confirmed clamshell sleep restored"))
@@ -518,9 +522,13 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             if !request.enabled { needsManualSleepRecovery = true }
             let message = result.error ?? ZtatL10n.tr("内核读回与请求不一致", "Kernel readback did not match the request")
             appendLog(ZtatL10n.tr("合盖保护未确认：\(message)", "Clamshell change not confirmed: \(message)"), isWarning: true)
+            if request.repair { ZtatLog.powerGuard.notice("Automatic clamshell repair not confirmed by write and readback") }
             if request.allowPrompt { showToast(ZtatL10n.tr("合盖状态未确认，请检查授权和电源状态", "Clamshell state unconfirmed; check permissions and power state")) }
         }
-        if !cutOffGuardIfNeeded() { publishSnapshot() }
+        if !cutOffGuardIfNeeded() {
+            updateClosedLidWatch()
+            publishSnapshot()
+        }
     }
 
     public func toggleBlackoutMode() {
@@ -690,7 +698,8 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
 
     private func repairClamshellIfNeeded() {
         guard wantsClamshellLock, verifiedClamshellSession, !attemptedRepair,
-              !systemSleeping, clamshellWrite == nil, telemetry.observedSleepDisabled == false else { return }
+              !systemSleeping, clamshellWrite == nil, telemetry.observedSleepDisabled == false,
+              !telemetry.lidClosed || telemetry.observedLidClosed == true else { return }
         // The CLI or another explicit restore may have cleared the shared ownership marker.
         // Never silently re-enable a global override after a verified explicit stop.
         guard system.ownsSleepDisable() else {
@@ -698,12 +707,12 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             return
         }
         attemptedRepair = true
+        ZtatLog.powerGuard.notice("Requesting noninteractive clamshell repair after SleepDisabled=OFF")
         requestClamshellWrite(.init(enabled: true, allowPrompt: false, repair: true))
     }
 
     private func verifyAfterHardwareChange() {
-        // powerd can apply its settings after the I/O notification. Do two bounded reads,
-        // not a repeating timer, while a user-requested clamshell session is armed.
+        // Catch settings applied shortly after an edge, even with the lid open.
         postHardwareCheck?.cancel()
         postHardwareCheck = nil
         guard !terminating, !systemSleeping, wantsClamshellLock, verifiedClamshellSession else { return }
@@ -713,6 +722,47 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
                 self?.refreshTelemetry()
             }
         }
+    }
+
+    private func updateClosedLidWatch() {
+        guard !terminating, !systemSleeping, wantsClamshellLock, verifiedClamshellSession, telemetry.lidClosed else {
+            stopClosedLidWatch()
+            return
+        }
+        guard closedLidWatch == nil else { return }
+        endClosedLidWatchActivity = system.beginClamshellWatchActivity()
+        closedLidWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1), tolerance: .milliseconds(100)) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                self.checkClosedLidProtection()
+            }
+        }
+    }
+
+    private func stopClosedLidWatch() {
+        closedLidWatch?.cancel()
+        closedLidWatch = nil
+        endClosedLidWatchActivity?()
+        endClosedLidWatchActivity = nil
+    }
+
+    private func checkClosedLidProtection() {
+        // A late SleepDisabled transition may have no corresponding IOKit notification.
+        // Stable healthy samples are root-domain reads only; no display work, UI publication or sudo.
+        let root = system.readClamshellState()
+        let offAndNoWrite = root.sleepDisabled == false && clamshellWrite == nil
+        let explicitlyRestored = offAndNoWrite && !system.ownsSleepDisable()
+        if explicitlyRestored {
+            // A completed explicit restore must also retire a previously failed watch.
+            cancelClamshellIntent()
+        }
+        guard explicitlyRestored || root.lidClosed != telemetry.observedLidClosed
+            || root.sleepDisabled != telemetry.observedSleepDisabled
+            || (offAndNoWrite && root.lidClosed == true && !attemptedRepair) else { return }
+        // Re-read through the normal path before recovery: apply power, deadline, ownership
+        // and in-flight write rules, and use the same kernel-confirmed result as user actions.
+        refreshTelemetry()
     }
 
     private func reconcileLidBrightness() {
@@ -739,6 +789,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         next.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         next.isHighPowerMode = telemetry.isHighPowerMode
         next.supportsHighPowerMode = telemetry.supportsHighPowerMode
+        next.retainLidIfUnknown(from: previous)
         telemetry = next
         isClamshellLocked = next.sleepDisabledKernel
         if next.observedSleepDisabled == false { needsManualSleepRecovery = false }
@@ -757,6 +808,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         }
         reconcileDisplayAssertion()
         if reconcileSession { repairClamshellIfNeeded() }
+        updateClosedLidWatch()
         publishSnapshot()
     }
 
@@ -773,6 +825,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         guard !terminating else { return }
         systemSleeping = true
         postHardwareCheck?.cancel()
+        stopClosedLidWatch()
         reconcileDisplayAssertion()
     }
 

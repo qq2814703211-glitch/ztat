@@ -21,6 +21,18 @@ struct PowerGuardSystem {
     var snapshot: (Bool) -> PowerGuardTelemetry = {
         HardwarePowerProbe.shared.snapshot(passwordlessSudoReady: $0)
     }
+    var readClamshellState: () -> (lidClosed: Bool?, sleepDisabled: Bool?) = {
+        HardwarePowerProbe.shared.readRootDomainObservation()
+    }
+    var beginClamshellWatchActivity: () -> () -> Void = {
+        let process = ProcessInfo.processInfo
+        // Keep this user-requested monitor eligible to run when the app isn't visible.
+        // Do not hold either kind of idle sleep or opt out of process termination.
+        let options = ProcessInfo.ActivityOptions.userInitiatedAllowingIdleSystemSleep
+            .subtracting([.automaticTerminationDisabled, .suddenTerminationDisabled])
+        let activity = process.beginActivity(options: options, reason: "ztat closed-lid protection monitor")
+        return { process.endActivity(activity) }
+    }
     var isSessionLocked: () -> Bool = {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
               session[kCGSessionOnConsoleKey as String] as? Bool == true else { return true }
