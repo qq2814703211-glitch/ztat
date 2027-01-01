@@ -469,8 +469,9 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             } else {
                 change = .enable(UUID())
             }
-            verifiedClamshellSession = nil
-            stopClosedLidWatch()
+            // Re-confirming an existing On must not discard its watch just
+            // because the redundant write is denied. The commit returns the
+            // actual generation when it succeeds; Off revokes the old one.
             wantsClamshellLock = true
             attemptedRepair = false
         } else {
@@ -516,17 +517,18 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             requestClamshellWrite(next)
             return
         }
-        if let session = request.change.session,
-           result == .superseded || (result == .confirmed && !system.isClamshellSessionCurrent(session)) {
+        let session = request.repair ? request.change.session : result.enabledSession
+        if request.enabled,
+           result == .superseded || (result.confirmed && session.map(system.isClamshellSessionCurrent) != true) {
             cancelClamshellIntent()
             refreshTelemetry()
             return
         }
-        let confirmed = result == .confirmed && telemetry.observedSleepDisabled == request.enabled
+        let confirmed = result.confirmed && telemetry.observedSleepDisabled == request.enabled
         if confirmed {
             needsManualSleepRecovery = false
             if request.enabled, wantsClamshellLock {
-                verifiedClamshellSession = request.change.session
+                verifiedClamshellSession = session
                 if !request.repair { verifyAfterHardwareChange() }
                 appendLog(request.repair
                     ? ZtatL10n.tr("已重新确认合盖保护", "Clamshell protection restored and verified")
@@ -539,7 +541,10 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
                 if request.enforceLidSleep { system.enforceLidSleepIfClosed() }
             }
         } else {
-            if !request.enabled { needsManualSleepRecovery = true }
+            if let previous = verifiedClamshellSession, !system.isClamshellSessionCurrent(previous) {
+                verifiedClamshellSession = nil
+            }
+            if !request.enabled || result.requiresCleanup { needsManualSleepRecovery = true }
             let message = result.legacyResult.error ?? ZtatL10n.tr("内核读回与请求不一致", "Kernel readback did not match the request")
             appendLog(ZtatL10n.tr("合盖保护未确认：\(message)", "Clamshell change not confirmed: \(message)"), isWarning: true)
             if request.repair { ZtatLog.powerGuard.notice("Automatic clamshell repair not confirmed by write and readback") }

@@ -72,6 +72,7 @@ private final class ClamshellRig {
             } else {
                 observed.sleepDisabledKernel = enabled
             }
+            if case .enable(let id) = change { return .enabled(id) }
             return .confirmed
         }
         system.stopClamshellWrites = { [unowned self] restore in

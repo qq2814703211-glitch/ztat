@@ -147,60 +147,135 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
     ) -> ClamshellChangeResult {
         let store = sessionStore()
         do {
-            return try store.withCommitLock {
+            return try store.withCommitLock { commit in
                 if !onTermination && stateLock.withLock({ clamshellTerminating }) {
                     return .superseded
                 }
                 let defaults = clamshellDefaults()
-                let key = PowerGuardDefaultsKey.sleepDisabledOwned
                 _ = defaults.synchronize()
-                let wasOwned = defaults.bool(forKey: key)
+                let owned = defaults.bool(forKey: PowerGuardDefaultsKey.sleepDisabledOwned)
                 switch change {
                 case .repair(let session):
-                    // Check at the effect boundary, not just when the App enqueues repair.
-                    guard store.isCurrent(session), wasOwned else { return .superseded }
+                    // Recheck at the effect, even if an intervening On set ownership again.
+                    guard owned, try commit.activeSession() == session else { return .superseded }
+                    let effect = applyClamshellEffect(true, allowPrompt: false)
+                    return effect.error.map { .failed("\($0); \(effect.readback)") } ?? .confirmed
                 case .disable:
-                    // Revoke repair before exposing OFF. A denied/unconfirmed stop must
-                    // preserve the crash marker, but must not retry the old user's On.
-                    try store.record(nil)
-                case .enable:
-                    defaults.set(true, forKey: key)
-                    guard defaults.synchronize() else {
-                        return .failed("Clamshell cleanup ownership could not be persisted")
-                    }
+                    return disableClamshell(commit, defaults: defaults, allowPrompt: allowInteractivePrompt)
+                case .enable(let proposal):
+                    return try enableClamshell(proposal, commit: commit, defaults: defaults, owned: owned,
+                                               allowPrompt: allowInteractivePrompt)
                 }
-
-                let result = runClamshellEffect(change.enabled, allowInteractivePrompt: allowInteractivePrompt)
-                if result.exitCode == 0 {
-                    // Keep the lock through kernel confirmation and both ownership updates.
-                    for attempt in 0..<10 {
-                        if readClamshell() == change.enabled {
-                            switch change {
-                            case .enable(let session): try store.record(session)
-                            case .disable:
-                                defaults.removeObject(forKey: key)
-                                guard defaults.synchronize() else {
-                                    return .failed("Clamshell is off, but cleanup ownership could not be cleared")
-                                }
-                            case .repair: break // Repair cannot create a session or its marker.
-                            }
-                            return .confirmed
-                        }
-                        if attempt < 9 { Thread.sleep(forTimeInterval: 0.1) }
-                    }
-                    return .failed("pmset exited successfully, but IOPMrootDomain did not confirm SleepDisabled=\(change.enabled ? 1 : 0)")
-                }
-
-                // Timeout or unknown readback cannot discharge a possible override.
-                if case .enable = change, !wasOwned, result.exitCode != -2, readClamshell() == false {
-                    defaults.removeObject(forKey: key)
-                    _ = defaults.synchronize()
-                }
-                return .failed(result.stderr.isEmpty ? "pmset exit \(result.exitCode)" : result.stderr)
             }
         } catch {
-            return .failed("Clamshell coordination failed: \(error.localizedDescription)")
+            return .failed("Clamshell coordination failed: \(error.localizedDescription); no power change attempted")
         }
+    }
+
+    // The lock spans prepare -> kernel effect/readback -> confirm or compensate.
+    // A repeat (including when the kernel temporarily dropped the setting) keeps
+    // the current generation. Only an explicitly enabled, new intent needs a record.
+    private func enableClamshell(
+        _ proposal: UUID, commit: ClamshellSessionStore.Commit, defaults: UserDefaults, owned: Bool, allowPrompt: Bool
+    ) throws -> ClamshellChangeResult {
+        if owned, let current = try commit.activeSession() {
+            let effect = applyClamshellEffect(true, allowPrompt: allowPrompt)
+            return effect.error.map { .failed("\($0); \(effect.readback)") } ?? .enabled(current)
+        }
+
+        let previous = readClamshell()
+        try commit.prepare(proposal)
+        guard owned || setCleanupOwnership(true, defaults: defaults) else {
+            _ = setCleanupOwnership(false, defaults: defaults)
+            return .failed("Clamshell cleanup ownership could not be persisted; no power change attempted")
+        }
+        let effect = applyClamshellEffect(true, allowPrompt: allowPrompt)
+        let reason: String
+        if let error = effect.error {
+            reason = error
+        } else {
+            do {
+                try commit.confirm(proposal)
+                return .enabled(proposal)
+            } catch {
+                reason = "Clamshell session could not be confirmed: \(error.localizedDescription)"
+            }
+        }
+
+        // Leave the preparation inert. If we may have switched the kernel on,
+        // restore it under the same lock without a new authorization prompt.
+        // Do not turn off protection that was already ON before this attempt.
+        if previous == true {
+            if effect.observed == true && !owned && setCleanupOwnership(false, defaults: defaults) {
+                return .failed("\(reason); pre-existing \(effect.readback) left unchanged")
+            }
+            return .cleanupRequired("\(reason); \(effect.readback); cleanup ownership retained")
+        }
+        if effect.observed == false && !effect.timedOut && effect.error != nil {
+            if !owned && !setCleanupOwnership(false, defaults: defaults) {
+                return .failed("\(reason); \(effect.readback), but cleanup ownership could not be cleared")
+            }
+            return .failed("\(reason); \(effect.readback)")
+        }
+        let rollback = disableClamshell(commit, defaults: defaults, allowPrompt: false).legacyResult
+        if !rollback.success {
+            return .cleanupRequired("\(reason); automatic rollback: \(rollback.error ?? "not confirmed")")
+        }
+        return .failed("\(reason); restored SleepDisabled=OFF")
+    }
+
+    // Stop intent and crash cleanup are different. Try to retire first, but
+    // never withhold an authorized OFF just because the record could not be saved.
+    private func disableClamshell(
+        _ commit: ClamshellSessionStore.Commit, defaults: UserDefaults, allowPrompt: Bool
+    ) -> ClamshellChangeResult {
+        var retirementError: String?
+        do { try commit.retire() }
+        catch { retirementError = error.localizedDescription }
+        let effect = applyClamshellEffect(false, allowPrompt: allowPrompt)
+        if let error = effect.error {
+            let detail = retirementError.map { "; could not retire the previous session: \($0)" } ?? ""
+            return .failed("\(error); \(effect.readback); cleanup ownership not released\(detail)")
+        }
+        guard setCleanupOwnership(false, defaults: defaults) else {
+            let detail = retirementError.map { "; could not retire the previous session: \($0)" } ?? ""
+            return .failed("\(effect.readback), but cleanup ownership could not be cleared\(detail)")
+        }
+        // Ownership is also required to repair. When the record was unwriteable,
+        // reading OFF and clearing ownership fences repair before releasing the lock.
+        // A subsequent On with no ownership must prepare a fresh generation.
+        return .confirmed
+    }
+
+    private func setCleanupOwnership(_ owned: Bool, defaults: UserDefaults) -> Bool {
+        let key = PowerGuardDefaultsKey.sleepDisabledOwned
+        if owned { defaults.set(true, forKey: key) }
+        else { defaults.removeObject(forKey: key) }
+        return defaults.synchronize() && defaults.bool(forKey: key) == owned
+    }
+
+    private struct ClamshellEffect {
+        var observed: Bool?
+        var error: String? = nil
+        var timedOut = false
+
+        var readback: String { "SleepDisabled=\(observed.map { $0 ? "ON" : "OFF" } ?? "UNKNOWN")" }
+    }
+
+    private func applyClamshellEffect(_ disabled: Bool, allowPrompt: Bool) -> ClamshellEffect {
+        let result = runClamshellEffect(disabled, allowInteractivePrompt: allowPrompt)
+        guard result.exitCode == 0 else {
+            return ClamshellEffect(observed: readClamshell(),
+                                   error: result.stderr.isEmpty ? "pmset exit \(result.exitCode)" : result.stderr,
+                                   timedOut: result.exitCode == -2)
+        }
+        var observed: Bool?
+        for attempt in 0..<10 {
+            observed = readClamshell()
+            if observed == disabled { return ClamshellEffect(observed: observed) }
+            if attempt < 9 { Thread.sleep(forTimeInterval: 0.1) }
+        }
+        return ClamshellEffect(observed: observed, error: "pmset exited successfully, but IOPMrootDomain did not confirm SleepDisabled=\(disabled ? 1 : 0)")
     }
 
     private func runClamshellEffect(_ disabled: Bool, allowInteractivePrompt: Bool) -> (exitCode: Int32, stderr: String) {
