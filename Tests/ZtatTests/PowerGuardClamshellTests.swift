@@ -19,7 +19,10 @@ private final class ClamshellRig {
     var writes: [Write] = []
     var holdNextEnable = false
     var pendingEnable: CheckedContinuation<Void, Never>?
-    var ownsSleepDisable = false
+    var committedSession: UUID?
+    var ownsSleepDisable = false {
+        didSet { if !ownsSleepDisable { committedSession = nil } }
+    }
     var rejectEnable = false
     var rejectClear = false
     var kernelUnknownAfterEnable = false
@@ -51,21 +54,25 @@ private final class ClamshellRig {
         }
         system.releaseIdleAssertion = { [unowned self] id in _ = activeAssertions.remove(id) }
         system.ownsSleepDisable = { [unowned self] in ownsSleepDisable }
-        system.writeSleepDisabled = { [unowned self] enabled, allowPrompt in
-            writes.append(Write(enabled: enabled, allowPrompt: allowPrompt))
+        system.isClamshellSessionCurrent = { [unowned self] in committedSession == $0 }
+        system.writeSleepDisabled = { @MainActor [unowned self] change, allowPrompt in
+            let enabled = change.enabled
             if enabled && holdNextEnable {
                 holdNextEnable = false
                 await withCheckedContinuation { pendingEnable = $0 }
             }
-            if enabled && rejectEnable { return (false, "authorization denied") }
-            if !enabled && rejectClear { return (false, "authorization denied") }
+            if case .repair(let session) = change, committedSession != session { return .superseded }
+            writes.append(Write(enabled: enabled, allowPrompt: allowPrompt))
+            if enabled && rejectEnable { return .failed("authorization denied") }
+            if !enabled && rejectClear { return .failed("authorization denied") }
             ownsSleepDisable = enabled
+            committedSession = change.session
             if enabled && kernelUnknownAfterEnable {
                 observed.observedSleepDisabled = nil
             } else {
                 observed.sleepDisabledKernel = enabled
             }
-            return (true, nil)
+            return .confirmed
         }
         system.stopClamshellWrites = { [unowned self] restore in
             if restore {
@@ -497,5 +504,37 @@ struct PowerGuardClamshellTests {
         rig.setLid(closed: true, onAC: false)
         #expect(!coordinator.hasGuardSession)
         #expect(rig.writes.count == 1)
+    }
+
+    @Test @MainActor
+    func externalOffCompletingDuringSilentClosedLidReadMustRemainOff() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        rig.setLid(closed: false, onAC: true)
+        coordinator.toggleClamshellLock()
+        try #require(await rig.waitUntil { !coordinator.isBusy && coordinator.isClamshellLocked })
+        rig.setLid(closed: true, onAC: false, displayAsleep: true)
+        // Wait out the two edge follow-ups so the change has no notification or stale edge read.
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true)])
+        #expect(rig.ownsSleepDisable)
+        #expect(rig.observed.observedSleepDisabled == true)
+        // Explicit Off is split in the real CLI: pmset changes the root domain first;
+        // confirmed OFF then clears the shared marker. Hold any app write before its kernel effect.
+        rig.holdNextEnable = true
+        rig.observed.sleepDisabledKernel = false
+        let repairQueued = await rig.waitUntil(timeout: .seconds(2)) { rig.pendingEnable != nil }
+        #expect(rig.observed.observedSleepDisabled == false)
+        // The explicit Off now returns success; no lid change, no reopening, and intent is not re-armed.
+        rig.ownsSleepDisable = false
+        rig.finishPendingEnable()
+        try #require(await rig.waitUntil { !coordinator.isBusy })
+        try await Task.sleep(for: .milliseconds(1200))
+        print("Explicit external Off replay: prematureRepairQueued=\(repairQueued) writes=\(rig.writes.map(\.enabled)) " +
+              "rootSleepDisabled=\(String(describing: rig.observed.observedSleepDisabled)) owner=\(rig.ownsSleepDisable) watchReads=\(rig.rootReads)")
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true)], "An explicit Off must not be followed by a queued automatic On")
+        #expect(rig.observed.observedSleepDisabled == false, "The kernel must remain OFF after a successful explicit stop")
+        #expect(!rig.ownsSleepDisable, "Recovery must not reacquire ownership after explicit stop")
     }
 }

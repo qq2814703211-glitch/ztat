@@ -27,7 +27,24 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
         let supportsHighPowerMode: Bool
     }
 
-    private init() {}
+    private let sessionStore: @Sendable () -> ClamshellSessionStore
+    private let clamshellDefaults: @Sendable () -> UserDefaults
+    private let readClamshell: @Sendable () -> Bool?
+    private let runClamshellOverride: (@Sendable (Bool, Bool) -> (exitCode: Int32, stderr: String))?
+
+    init(
+        sessionStore: @escaping @Sendable () -> ClamshellSessionStore = {
+            ClamshellSessionStore(directory: ZtatBrand.appSupportDirectory)
+        },
+        clamshellDefaults: @escaping @Sendable () -> UserDefaults = { PowerGuardDefaults.store },
+        readClamshell: @escaping @Sendable () -> Bool? = { HardwarePowerProbe.shared.readRootDomainObservation().sleepDisabled },
+        runClamshell: (@Sendable (Bool, Bool) -> (exitCode: Int32, stderr: String))? = nil
+    ) {
+        self.sessionStore = sessionStore
+        self.clamshellDefaults = clamshellDefaults
+        self.readClamshell = readClamshell
+        self.runClamshellOverride = runClamshell
+    }
 
     /// Exact least-privilege sudoers rule covering Clamshell Lock + Low/High Power Mode with zero wildcards.
     public var expectedRuleLine: String {
@@ -93,15 +110,26 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
     public func setSleepDisabled(
         _ disabled: Bool, allowInteractivePrompt: Bool = true
     ) async -> (success: Bool, error: String?) {
+        let result = await setSleepDisabled(disabled ? .enable(UUID()) : .disable, allowInteractivePrompt: allowInteractivePrompt)
+        return result.legacyResult
+    }
+
+    func setSleepDisabled(_ change: ClamshellChange, allowInteractivePrompt: Bool) async -> ClamshellChangeResult {
         await withCheckedContinuation { cont in
             clamshellQueue.async {
-                cont.resume(returning: self.writeSleepDisabled(disabled, allowInteractivePrompt: allowInteractivePrompt))
+                cont.resume(returning: self.writeSleepDisabled(change, allowInteractivePrompt: allowInteractivePrompt))
             }
         }
     }
 
     public func setSleepDisabledSync(_ disabled: Bool) -> (success: Bool, error: String?) {
-        clamshellQueue.sync { writeSleepDisabled(disabled, allowInteractivePrompt: true) }
+        clamshellQueue.sync {
+            writeSleepDisabled(disabled ? .enable(UUID()) : .disable, allowInteractivePrompt: true).legacyResult
+        }
+    }
+
+    func isClamshellSessionCurrent(_ session: UUID) -> Bool {
+        sessionStore().isCurrent(session)
     }
 
     /// Cancel a pending auth prompt and let a bounded write finish before clearing our setting.
@@ -110,59 +138,83 @@ public final class ClamshellSudoEngine: @unchecked Sendable {
         stateLock.withLock { clamshellTerminating = true }
         return clamshellQueue.sync {
             guard restore else { return (true, nil) }
-            return writeSleepDisabled(false, allowInteractivePrompt: false, onTermination: true)
+            return writeSleepDisabled(.disable, allowInteractivePrompt: false, onTermination: true).legacyResult
         }
     }
 
     private func writeSleepDisabled(
-        _ disabled: Bool, allowInteractivePrompt: Bool, onTermination: Bool = false
-    ) -> (success: Bool, error: String?) {
-        if !onTermination && stateLock.withLock({ clamshellTerminating }) {
-            return (false, "Clamshell session is terminating")
-        }
-        let arg = disabled ? "1" : "0"
-        let defaults = PowerGuardDefaults.store
-        let ownedKey = PowerGuardDefaultsKey.sleepDisabledOwned
-        let wasOwned = defaults.bool(forKey: ownedKey)
-        if disabled {
-            defaults.set(true, forKey: ownedKey)
-            // Persist before the global write, including across the standalone CLI and app processes.
-            _ = defaults.synchronize()
-        }
+        _ change: ClamshellChange, allowInteractivePrompt: Bool, onTermination: Bool = false
+    ) -> ClamshellChangeResult {
+        let store = sessionStore()
+        do {
+            return try store.withCommitLock {
+                if !onTermination && stateLock.withLock({ clamshellTerminating }) {
+                    return .superseded
+                }
+                let defaults = clamshellDefaults()
+                let key = PowerGuardDefaultsKey.sleepDisabledOwned
+                _ = defaults.synchronize()
+                let wasOwned = defaults.bool(forKey: key)
+                switch change {
+                case .repair(let session):
+                    // Check at the effect boundary, not just when the App enqueues repair.
+                    guard store.isCurrent(session), wasOwned else { return .superseded }
+                case .disable:
+                    // Revoke repair before exposing OFF. A denied/unconfirmed stop must
+                    // preserve the crash marker, but must not retry the old user's On.
+                    try store.record(nil)
+                case .enable:
+                    defaults.set(true, forKey: key)
+                    guard defaults.synchronize() else {
+                        return .failed("Clamshell cleanup ownership could not be persisted")
+                    }
+                }
 
-        // Test the exact command by invoking it with -n; no interactive fallback during repairs.
+                let result = runClamshellEffect(change.enabled, allowInteractivePrompt: allowInteractivePrompt)
+                if result.exitCode == 0 {
+                    // Keep the lock through kernel confirmation and both ownership updates.
+                    for attempt in 0..<10 {
+                        if readClamshell() == change.enabled {
+                            switch change {
+                            case .enable(let session): try store.record(session)
+                            case .disable:
+                                defaults.removeObject(forKey: key)
+                                guard defaults.synchronize() else {
+                                    return .failed("Clamshell is off, but cleanup ownership could not be cleared")
+                                }
+                            case .repair: break // Repair cannot create a session or its marker.
+                            }
+                            return .confirmed
+                        }
+                        if attempt < 9 { Thread.sleep(forTimeInterval: 0.1) }
+                    }
+                    return .failed("pmset exited successfully, but IOPMrootDomain did not confirm SleepDisabled=\(change.enabled ? 1 : 0)")
+                }
+
+                // Timeout or unknown readback cannot discharge a possible override.
+                if case .enable = change, !wasOwned, result.exitCode != -2, readClamshell() == false {
+                    defaults.removeObject(forKey: key)
+                    _ = defaults.synchronize()
+                }
+                return .failed(result.stderr.isEmpty ? "pmset exit \(result.exitCode)" : result.stderr)
+            }
+        } catch {
+            return .failed("Clamshell coordination failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func runClamshellEffect(_ disabled: Bool, allowInteractivePrompt: Bool) -> (exitCode: Int32, stderr: String) {
+        if let runClamshellOverride { return runClamshellOverride(disabled, allowInteractivePrompt) }
+        let arg = disabled ? "1" : "0"
         var result = runProcess("/usr/bin/sudo", ["-n", "/usr/bin/pmset", "disablesleep", arg], timeout: 5)
-        let sudoTimedOut = result.exitCode == -2
-        if result.exitCode != 0, allowInteractivePrompt, !sudoTimedOut,
+        if result.exitCode != 0, allowInteractivePrompt, result.exitCode != -2,
            !stateLock.withLock({ clamshellTerminating }) {
             let script = "do shell script \"/usr/bin/pmset disablesleep \(arg)\" with administrator privileges"
             result = runProcess("/usr/bin/osascript", ["-e", script], timeout: nil, cancelled: { [self] in
                 stateLock.withLock { clamshellTerminating }
             })
         }
-
-        if result.exitCode == 0 {
-            // pmset commits preferences; powerd may publish the new root-domain property later.
-            for attempt in 0..<10 {
-                if HardwarePowerProbe.shared.readRootDomainObservation().sleepDisabled == disabled {
-                    if !disabled {
-                        defaults.removeObject(forKey: ownedKey)
-                        _ = defaults.synchronize()
-                    }
-                    return (true, nil)
-                }
-                if attempt < 9 { Thread.sleep(forTimeInterval: 0.1) }
-            }
-            return (false, "pmset exited successfully, but IOPMrootDomain did not confirm SleepDisabled=\(arg)")
-        }
-
-        // A timeout or unchanged/unknown readback cannot discharge a prior crash-recovery marker.
-        if disabled, !wasOwned, result.exitCode != -2,
-           HardwarePowerProbe.shared.readRootDomainObservation().sleepDisabled == false {
-            defaults.removeObject(forKey: ownedKey)
-            _ = defaults.synchronize()
-        }
-        return (false, result.stderr.isEmpty ? "pmset exit \(result.exitCode)" : result.stderr)
+        return (result.exitCode, result.stderr)
     }
 
     // MARK: - Unified Low / High Power Modes (`pmset -a lowpowermode` / `powermode` / `highpowermode`)

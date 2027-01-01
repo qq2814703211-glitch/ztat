@@ -58,7 +58,7 @@ struct PowerGuardDisplayTests {
             let id: UInt32 = display ? 2 : 1
             holds.insert(id)
             return id
-        }, releaseIdleAssertion: { _ = holds.remove($0) }, stopClamshellWrites: { _ in (true, nil) })
+        }, releaseIdleAssertion: { _ = holds.remove($0) }, ownsSleepDisable: { false }, stopClamshellWrites: { _ in (true, nil) })
         let suite = "PowerGuardDisplayTests.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         let coordinator = PowerGuardCoordinator(system: system, defaults: defaults)

@@ -87,7 +87,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     private var didAutoDimForLid = false
     private var terminating = false
     private var systemSleeping = false
-    private var verifiedClamshellSession = false
+    private var verifiedClamshellSession: UUID?
     private var attemptedRepair = false
     private var pendingClamshellWrite: ClamshellWrite?
     private var postHardwareCheck: Task<Void, Never>?
@@ -95,10 +95,12 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     private var endClosedLidWatchActivity: (() -> Void)?
 
     private struct ClamshellWrite: Equatable {
-        let enabled: Bool
+        let change: ClamshellChange
         let allowPrompt: Bool
         var enforceLidSleep = false
-        var repair = false
+
+        var enabled: Bool { change.enabled }
+        var repair: Bool { if case .repair = change { true } else { false } }
     }
 
     private static var hotKeyHandlerRef: EventHandlerRef?
@@ -426,7 +428,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         if clamshellWrite?.enabled == true || isClamshellLocked || needsManualSleepRecovery
             || system.ownsSleepDisable()
             || (hadClamshellSession && telemetry.observedSleepDisabled == nil) {
-            requestClamshellWrite(ClamshellWrite(enabled: false, allowPrompt: allowPrompt, enforceLidSleep: true))
+            requestClamshellWrite(ClamshellWrite(change: .disable, allowPrompt: allowPrompt, enforceLidSleep: true))
         } else if allowPrompt {
             showToast(telemetry.observedSleepDisabled == false
                 ? ZtatL10n.tr("已恢复系统默认休眠策略", "Restored default macOS sleep policy")
@@ -455,20 +457,32 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
 
     public func setClamshellLock(_ enabled: Bool, enforceLidSleepAfter: Bool = false) {
         guard !terminating else { return }
+        let change: ClamshellChange
         if enabled {
             refreshTelemetry(reconcileSession: false)
             guard !cutOffGuardIfNeeded() else { return }
+            // Coalesce an identical in-flight On unless the user ended that intent.
+            if wantsClamshellLock,
+               let previous = pendingClamshellWrite ?? clamshellWrite,
+               case .enable = previous.change {
+                change = previous.change
+            } else {
+                change = .enable(UUID())
+            }
+            verifiedClamshellSession = nil
+            stopClosedLidWatch()
             wantsClamshellLock = true
             attemptedRepair = false
         } else {
             cancelClamshellIntent()
+            change = .disable
         }
-        requestClamshellWrite(.init(enabled: enabled, allowPrompt: true, enforceLidSleep: enforceLidSleepAfter))
+        requestClamshellWrite(.init(change: change, allowPrompt: true, enforceLidSleep: enforceLidSleepAfter))
     }
 
     private func cancelClamshellIntent() {
         wantsClamshellLock = false
-        verifiedClamshellSession = false
+        verifiedClamshellSession = nil
         attemptedRepair = false
         // Off must supersede a pending on, even if neither write has changed the kernel yet.
         pendingClamshellWrite = nil
@@ -488,12 +502,12 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         let write = system.writeSleepDisabled
         Task { [weak self] in
             guard self?.terminating == false else { return }
-            let result = await write(request.enabled, request.allowPrompt)
+            let result = await write(request.change, request.allowPrompt)
             self?.finishClamshellWrite(request, result: result)
         }
     }
 
-    private func finishClamshellWrite(_ request: ClamshellWrite, result: (success: Bool, error: String?)) {
+    private func finishClamshellWrite(_ request: ClamshellWrite, result: ClamshellChangeResult) {
         guard !terminating else { return }
         refreshTelemetry(reconcileSession: false)
         clamshellWrite = nil
@@ -502,11 +516,17 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             requestClamshellWrite(next)
             return
         }
-        let confirmed = result.success && telemetry.observedSleepDisabled == request.enabled
+        if let session = request.change.session,
+           result == .superseded || (result == .confirmed && !system.isClamshellSessionCurrent(session)) {
+            cancelClamshellIntent()
+            refreshTelemetry()
+            return
+        }
+        let confirmed = result == .confirmed && telemetry.observedSleepDisabled == request.enabled
         if confirmed {
             needsManualSleepRecovery = false
             if request.enabled, wantsClamshellLock {
-                verifiedClamshellSession = true
+                verifiedClamshellSession = request.change.session
                 if !request.repair { verifyAfterHardwareChange() }
                 appendLog(request.repair
                     ? ZtatL10n.tr("已重新确认合盖保护", "Clamshell protection restored and verified")
@@ -520,7 +540,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             }
         } else {
             if !request.enabled { needsManualSleepRecovery = true }
-            let message = result.error ?? ZtatL10n.tr("内核读回与请求不一致", "Kernel readback did not match the request")
+            let message = result.legacyResult.error ?? ZtatL10n.tr("内核读回与请求不一致", "Kernel readback did not match the request")
             appendLog(ZtatL10n.tr("合盖保护未确认：\(message)", "Clamshell change not confirmed: \(message)"), isWarning: true)
             if request.repair { ZtatLog.powerGuard.notice("Automatic clamshell repair not confirmed by write and readback") }
             if request.allowPrompt { showToast(ZtatL10n.tr("合盖状态未确认，请检查授权和电源状态", "Clamshell state unconfirmed; check permissions and power state")) }
@@ -697,25 +717,25 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     }
 
     private func repairClamshellIfNeeded() {
-        guard wantsClamshellLock, verifiedClamshellSession, !attemptedRepair,
+        guard wantsClamshellLock, let session = verifiedClamshellSession, !attemptedRepair,
               !systemSleeping, clamshellWrite == nil, telemetry.observedSleepDisabled == false,
               !telemetry.lidClosed || telemetry.observedLidClosed == true else { return }
-        // The CLI or another explicit restore may have cleared the shared ownership marker.
-        // Never silently re-enable a global override after a verified explicit stop.
-        guard system.ownsSleepDisable() else {
+        // This early check avoids needless work. The effect still checks this same
+        // session under the App/CLI commit lock, even if an intervening On set ownership again.
+        guard system.isClamshellSessionCurrent(session), system.ownsSleepDisable() else {
             cancelClamshellIntent()
             return
         }
         attemptedRepair = true
         ZtatLog.powerGuard.notice("Requesting noninteractive clamshell repair after SleepDisabled=OFF")
-        requestClamshellWrite(.init(enabled: true, allowPrompt: false, repair: true))
+        requestClamshellWrite(.init(change: .repair(session), allowPrompt: false))
     }
 
     private func verifyAfterHardwareChange() {
         // Catch settings applied shortly after an edge, even with the lid open.
         postHardwareCheck?.cancel()
         postHardwareCheck = nil
-        guard !terminating, !systemSleeping, wantsClamshellLock, verifiedClamshellSession else { return }
+        guard !terminating, !systemSleeping, wantsClamshellLock, verifiedClamshellSession != nil else { return }
         postHardwareCheck = Task { [weak self] in
             for delay in [Duration.milliseconds(500), .milliseconds(1500)] {
                 do { try await Task.sleep(for: delay) } catch { return }
@@ -725,7 +745,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
     }
 
     private func updateClosedLidWatch() {
-        guard !terminating, !systemSleeping, wantsClamshellLock, verifiedClamshellSession, telemetry.lidClosed else {
+        guard !terminating, !systemSleeping, wantsClamshellLock, verifiedClamshellSession != nil, telemetry.lidClosed else {
             stopClosedLidWatch()
             return
         }
@@ -752,12 +772,13 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
         // Stable healthy samples are root-domain reads only; no display work, UI publication or sudo.
         let root = system.readClamshellState()
         let offAndNoWrite = root.sleepDisabled == false && clamshellWrite == nil
-        let explicitlyRestored = offAndNoWrite && !system.ownsSleepDisable()
-        if explicitlyRestored {
-            // A completed explicit restore must also retire a previously failed watch.
+        let retired = offAndNoWrite && (verifiedClamshellSession.map { !system.isClamshellSessionCurrent($0) } == true
+            || !system.ownsSleepDisable())
+        if retired {
+            // A stop must also retire a watch that has spent its repair budget.
             cancelClamshellIntent()
         }
-        guard explicitlyRestored || root.lidClosed != telemetry.observedLidClosed
+        guard retired || root.lidClosed != telemetry.observedLidClosed
             || root.sleepDisabled != telemetry.observedSleepDisabled
             || (offAndNoWrite && root.lidClosed == true && !attemptedRepair) else { return }
         // Re-read through the normal path before recovery: apply power, deadline, ownership
@@ -817,7 +838,7 @@ public final class PowerGuardCoordinator: ObservableObject, ZtatPowerGuardContro
             appendLog(ZtatL10n.tr("检测到上次异常退出处于熄屏状态，已自动恢复屏幕亮度", "Recovered built-in brightness after unclean exit"), isWarning: true)
         }
         if system.ownsSleepDisable() {
-            requestClamshellWrite(.init(enabled: false, allowPrompt: false))
+            requestClamshellWrite(.init(change: .disable, allowPrompt: false))
         }
     }
 
