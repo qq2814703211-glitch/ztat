@@ -12,23 +12,31 @@ struct ScreenshotSelectionReadinessTests {
         let frame = try #require(testFrame())
         let stalled = FrozenFrameGate()
         let first = controller()
+        let clock = ReadinessClockProbe()
+        let timeout = Duration.milliseconds(80)
+        let deadline = clock.now + timeout
         var outcomes: [String] = []
         var stalePresentations = 0
-        first.begin(readinessTimeout: .milliseconds(80), frozenFrames: { await stalled.get() },
-                    presentFrames: { _ in stalePresentations += 1 }) {
+        let work = try #require(first.begin(readinessTimeout: timeout, readinessClock: clock.clock,
+                                           frozenFrames: { await stalled.get() },
+                                           presentFrames: { _ in stalePresentations += 1 }) {
             switch $0 {
             case .failed: outcomes.append("failed")
             case .cancelled: outcomes.append("cancelled")
             default: outcomes.append("unexpected")
             }
-        }
-        await stalled.waitUntilEntered()
+        })
         defer {
             stalled.resolve([1: frame])
             first.cancel()
         }
         #expect(ScreenshotSelectionController.isSessionOnScreen)
-        try await Task.sleep(for: .milliseconds(240))
+        await stalled.waitUntilEntered()
+        #expect(ScreenshotSelectionController.isSessionOnScreen)
+        #expect(outcomes.isEmpty)
+        clock.advance(to: deadline)
+        await work.deadline.value
+        #expect(clock.deadlines == [deadline])
         #expect(outcomes == ["failed"])
         #expect(!ScreenshotSelectionController.isSessionOnScreen)
 
@@ -37,17 +45,25 @@ struct ScreenshotSelectionReadinessTests {
         // concurrent begin that could overwrite its state.
         guard !ScreenshotSelectionController.isSessionOnScreen else { return }
         let retry = controller()
+        let retryClock = ReadinessClockProbe()
+        let retryDeadline = retryClock.now + timeout
         var presentations = 0
-        retry.begin(readinessTimeout: .milliseconds(80), frozenFrames: { [1: frame] },
-                    presentFrames: { frames in
+        var retryCompletions = 0
+        let retryWork = try #require(retry.begin(readinessTimeout: timeout, readinessClock: retryClock.clock,
+                                                frozenFrames: { [1: frame] }, presentFrames: { frames in
             if frames[1] === frame { presentations += 1 }
-        }, completion: { _ in })
+        }, completion: { _ in retryCompletions += 1 }))
         defer { retry.cancel() }
+        await retryWork.preparation.value
+        #expect(presentations == 1)
         stalled.resolve([1: frame])
-        try await Task.sleep(for: .milliseconds(240))
+        await work.preparation.value
+        retryClock.advance(to: retryDeadline)
+        await retryWork.deadline.value
         #expect(presentations == 1)
         #expect(stalePresentations == 0)
         #expect(outcomes == ["failed"])
+        #expect(retryCompletions == 0)
         #expect(ScreenshotSelectionController.isSessionOnScreen)
     }
 
@@ -56,18 +72,63 @@ struct ScreenshotSelectionReadinessTests {
         let frame = try #require(testFrame())
         let pending = FrozenFrameGate()
         let first = controller()
+        let clock = ReadinessClockProbe()
         var cancellations = 0
         var presentations = 0
-        first.begin(frozenFrames: { await pending.get() }, presentFrames: { _ in presentations += 1 }) {
+        let work = try #require(first.begin(readinessClock: clock.clock, frozenFrames: { await pending.get() },
+                                           presentFrames: { _ in presentations += 1 }) {
             if case .cancelled = $0 { cancellations += 1 }
+        })
+        defer {
+            pending.resolve([1: frame])
+            first.cancel()
         }
         await pending.waitUntilEntered()
         first.cancel()
+        #expect(cancellations == 1)
+        #expect(!ScreenshotSelectionController.isSessionOnScreen)
+        guard !ScreenshotSelectionController.isSessionOnScreen else { return }
+
+        let next = controller()
+        let nextClock = ReadinessClockProbe()
+        var nextPresentations = 0
+        let nextWork = try #require(next.begin(readinessClock: nextClock.clock, frozenFrames: { [1: frame] },
+                                              presentFrames: { _ in nextPresentations += 1 }, completion: { _ in }))
+        defer { next.cancel() }
+        await nextWork.preparation.value
         pending.resolve([1: frame])
-        try await Task.sleep(for: .milliseconds(60))
+        await work.preparation.value
+        await work.deadline.value
         #expect(cancellations == 1)
         #expect(presentations == 0)
+        #expect(nextPresentations == 1)
+        #expect(ScreenshotSelectionController.isSessionOnScreen)
+    }
+
+    @Test("The production clock expires a chooser with no frozen frame")
+    func continuousClockRetiresAStalledSelection() async throws {
+        let pending = FrozenFrameGate()
+        let chooser = controller()
+        let timeout = Duration.milliseconds(80)
+        let started = ContinuousClock.now
+        var failures = 0
+        let work = try #require(chooser.begin(readinessTimeout: timeout, frozenFrames: { await pending.get() },
+                                             presentFrames: { _ in Issue.record("No frames were released") }) {
+            if case .failed = $0 { failures += 1 }
+        })
+        defer {
+            pending.resolve([:])
+            chooser.cancel()
+        }
+        // Check ownership in the same actor turn. Afterwards join the actual
+        // timer task, without assuming when the test or frame request resumes.
+        #expect(ScreenshotSelectionController.isSessionOnScreen)
+        await work.deadline.value
+        #expect(ContinuousClock.now >= started + timeout)
+        #expect(failures == 1)
         #expect(!ScreenshotSelectionController.isSessionOnScreen)
+        pending.resolve([:])
+        await work.preparation.value
     }
 
     private func controller() -> ScreenshotSelectionController {
@@ -78,6 +139,46 @@ struct ScreenshotSelectionReadinessTests {
         CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
                   space: CGColorSpaceCreateDeviceRGB(),
                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+    }
+}
+
+@MainActor
+private final class ReadinessClockProbe {
+    private(set) var now = ContinuousClock.now
+    private(set) var deadlines: [ContinuousClock.Instant] = []
+    // A probe belongs to one chooser; it never coordinates other test suites.
+    private var sleeper: (deadline: ContinuousClock.Instant, continuation: CheckedContinuation<Void, Never>)?
+
+    var clock: ScreenshotSelectionController.ReadinessClock {
+        .init(now: { self.now }, sleepUntil: { try await self.sleep(until: $0) })
+    }
+
+    func advance(to instant: ContinuousClock.Instant) {
+        precondition(instant >= now)
+        now = instant
+        if let sleeper, sleeper.deadline <= now { resumeSleeper() }
+    }
+
+    private func sleep(until deadline: ContinuousClock.Instant) async throws {
+        deadlines.append(deadline)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if now >= deadline || Task.isCancelled { continuation.resume() }
+                else {
+                    precondition(sleeper == nil)
+                    sleeper = (deadline, continuation)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.resumeSleeper() }
+        }
+        try Task.checkCancellation()
+    }
+
+    private func resumeSleeper() {
+        let current = sleeper
+        sleeper = nil
+        current?.continuation.resume()
     }
 }
 

@@ -228,10 +228,26 @@ final class ScreenshotSelectionController {
     typealias FrozenFrames = @MainActor () async -> [CGDirectDisplayID: CGImage]
     typealias PresentFrames = ([CGDirectDisplayID: CGImage]) -> Void
 
+    struct ReadinessClock {
+        let now: () -> ContinuousClock.Instant
+        let sleepUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
+
+        static var continuous: Self {
+            Self(now: { ContinuousClock.now }, sleepUntil: { try await ContinuousClock().sleep(until: $0) })
+        }
+    }
+
+    struct ReadinessTasks {
+        let preparation: Task<Void, Never>
+        let deadline: Task<Void, Never>
+    }
+
+    @discardableResult
     func begin(readinessTimeout: Duration = .seconds(3),
+               readinessClock: ReadinessClock = .continuous,
                frozenFrames: FrozenFrames? = nil,
                presentFrames: PresentFrames? = nil,
-               completion: @escaping (Outcome) -> Void) {
+               completion: @escaping (Outcome) -> Void) -> ReadinessTasks? {
         Self.isSessionOnScreen = true
         Self.activeSession = self
         self.completion = completion
@@ -249,14 +265,15 @@ final class ScreenshotSelectionController {
                     hideVorssaintWindows: hideVorssaintWindows,
                     protectedWindowIDs: windowIDs)
             }
-            let deadline = ContinuousClock.now + readinessTimeout
-            initialFrameDeadline = Task { @MainActor [weak self] in
-                do { try await ContinuousClock().sleep(until: deadline) }
+            let deadline = readinessClock.now() + readinessTimeout
+            let expiry = Task { @MainActor [weak self] in
+                do { try await readinessClock.sleepUntil(deadline) }
                 catch { return }
                 guard let self, !self.finished, Self.activeSession === self else { return }
                 self.finish(.failed)
             }
-            initialFrameTask = Task { @MainActor [weak self] in
+            initialFrameDeadline = expiry
+            let preparation = Task { @MainActor [weak self] in
                 // Do not retain the session across a system callback that may
                 // never arrive. Cancellation retires our ownership regardless.
                 guard !Task.isCancelled else { return }
@@ -265,15 +282,18 @@ final class ScreenshotSelectionController {
                 self.initialFrameDeadline?.cancel()
                 self.initialFrameDeadline = nil
                 self.initialFrameTask = nil
-                guard !images.isEmpty, ContinuousClock.now < deadline else {
+                guard !images.isEmpty, readinessClock.now() < deadline else {
                     self.finish(.failed)
                     return
                 }
                 if let presentFrames { presentFrames(images) }
                 else { self.present(frozenImages: images) }
             }
+            initialFrameTask = preparation
+            return ReadinessTasks(preparation: preparation, deadline: expiry)
         } else {
             present(frozenImages: [:])
+            return nil
         }
     }
 
