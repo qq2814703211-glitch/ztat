@@ -188,19 +188,69 @@ struct PowerGuardClamshellTests {
     }
 
     @Test @MainActor
-    func healthyWatchOnlyReadsRootDomainAndStopsOnSilentOpen() async throws {
+    func silentLossAfterReopeningAndReturningToACRecoversWithoutPanel() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        rig.setLid(closed: false, onAC: true)
+        rig.observed.sleepDisabledKernel = false
+        coordinator.toggleClamshellLock()
+        try #require(await rig.waitUntil { !coordinator.isBusy && coordinator.isClamshellLocked })
+        rig.setLid(closed: true, onAC: true, displayAsleep: false)
+        rig.setLid(closed: true, onAC: false, displayAsleep: false)
+        rig.setLid(closed: false, onAC: false)
+        rig.setLid(closed: false, onAC: true)
+        let returnedToAC = ContinuousClock.now
+        let fullReadsAtReconnect = rig.fullReads
+
+        // Run 1445: both probes first saw OFF more than 63 seconds after return to AC.
+        // The panel is never opened; after the last edge the only input is a quiet root-domain change.
+        try await Task.sleep(for: .seconds(64))
+        #expect(rig.fullReads == fullReadsAtReconnect + 2, "The quiet window only takes the two existing full edge snapshots")
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true)])
+        try #require(coordinator.currentSnapshot.clamshellProtection == .protected)
+        let session = try #require(rig.committedSession)
+        try #require(rig.ownsSleepDisable)
+        let rootReadsBeforeLoss = rig.rootReads
+        rig.observed.sleepDisabledKernel = false
+        let lostAt = ContinuousClock.now
+        let recoveredWithoutInput = await rig.waitUntil(timeout: .seconds(5)) {
+            rig.observed.observedSleepDisabled == true && !coordinator.isBusy
+        }
+        print("Open AC quiet replay: dropAfterAC=\(returnedToAC.duration(to: lostAt)) "
+              + "recoveredWithoutInput=\(recoveredWithoutInput) elapsed=\(lostAt.duration(to: .now)) "
+              + "rootReadsAfterLoss=\(rig.rootReads - rootReadsBeforeLoss) writes=\(rig.writes.count)")
+        #expect(recoveredWithoutInput, "An active session must recover without a panel refresh or another hardware event")
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true), .init(enabled: true, allowPrompt: false)])
+        #expect(!coordinator.currentSnapshot.isLidClosed && coordinator.currentSnapshot.isOnACPower)
+        #expect(rig.committedSession == session && rig.ownsSleepDisable)
+        #expect(rig.activeAssertions.isEmpty)
+        #expect(rig.display.userActivityCount == 0)
+
+        // Old-behavior control: the normal full refresh can still repair the same input.
+        // No panel is created, and a healthy candidate must not write again on refresh.
+        coordinator.handleHardwareEvent()
+        try #require(await rig.waitUntil { rig.observed.observedSleepDisabled == true && !coordinator.isBusy })
+        #expect(coordinator.currentSnapshot.clamshellProtection == .protected)
+        #expect(rig.writes.count == 2)
+    }
+
+    @Test @MainActor
+    func healthyWatchOnlyReadsRootDomainAcrossSilentOpenUntilOff() async throws {
         let rig = ClamshellRig()
         let coordinator = rig.coordinator
         defer { rig.cleanup() }
         rig.setLid(closed: false, onAC: true)
         coordinator.toggleClamshellLock()
         try #require(await rig.waitUntil { !coordinator.isBusy && coordinator.isClamshellLocked })
-        #expect(rig.watchStarts == 0)
+        #expect(rig.watchStarts == 1)
         rig.setLid(closed: true, onAC: true)
         coordinator.handleSessionLockChanged(true)
         let fullReadsAfterEdge = rig.fullReads
 
-        try #require(await rig.waitUntil(timeout: .seconds(6)) { rig.rootReads >= 3 })
+        try #require(await rig.waitUntil(timeout: .seconds(6)) {
+            rig.rootReads >= 3 && rig.fullReads >= fullReadsAfterEdge + 2
+        })
         #expect(rig.fullReads == fullReadsAfterEdge + 2, "Only the existing edge follow-ups take full snapshots")
         #expect(rig.watchStarts == 1)
         #expect(rig.writes.count == 1)
@@ -210,25 +260,38 @@ struct PowerGuardClamshellTests {
 
         rig.observed.lidClosed = false
         rig.observed.displayAsleep = false
-        try #require(await rig.waitUntil(timeout: .seconds(5)) { rig.watchEnds == 1 })
-        #expect(!coordinator.currentSnapshot.isLidClosed)
+        try #require(await rig.waitUntil(timeout: .seconds(5)) { !coordinator.currentSnapshot.isLidClosed })
         #expect(rig.display.blackoutRestores == 1)
         let rootReadsAfterOpen = rig.rootReads
-        try await Task.sleep(for: .milliseconds(1300))
-        #expect(rig.rootReads == rootReadsAfterOpen)
-        #expect(rig.writes.count == 1)
+        let fullReadsAfterOpen = rig.fullReads
+        try #require(await rig.waitUntil(timeout: .seconds(6)) {
+            rig.rootReads >= rootReadsAfterOpen + 3 && rig.fullReads >= fullReadsAfterOpen + 2
+        })
+        #expect(rig.fullReads == fullReadsAfterOpen + 2, "Opening still schedules only the two full edge snapshots")
+        #expect(rig.watchStarts == 1, "Lid edges keep the same watch and activity")
+        #expect(rig.watchEnds == 0)
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true)])
         #expect(rig.activeAssertions.isEmpty)
         #expect(rig.display.userActivityCount == 0)
+
+        coordinator.toggleClamshellLock()
+        try #require(await rig.waitUntil { !coordinator.isBusy && rig.observed.observedSleepDisabled == false })
+        #expect(rig.watchEnds == 1)
+        let rootReadsAfterOff = rig.rootReads
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(rig.rootReads == rootReadsAfterOff)
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true), .init(enabled: false, allowPrompt: true)])
+        #expect(!rig.ownsSleepDisable)
     }
 
-    @Test @MainActor
-    func silentLossWithoutAuthorizationStaysUnavailableAndDoesNotLoopWrites() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func silentLossWithoutAuthorizationStaysUnavailableAndDoesNotLoopWrites(lidClosed: Bool) async throws {
         let rig = ClamshellRig()
         let coordinator = rig.coordinator
         defer { rig.cleanup() }
         coordinator.toggleClamshellLock()
         try #require(await rig.waitUntil { !coordinator.isBusy && coordinator.isClamshellLocked })
-        rig.setLid(closed: true, onAC: false)
+        rig.setLid(closed: lidClosed, onAC: !lidClosed)
         try #require(await rig.waitUntil(timeout: .seconds(6)) { rig.rootReads >= 3 })
 
         rig.observed.sleepDisabledKernel = false
@@ -282,14 +345,14 @@ struct PowerGuardClamshellTests {
         #expect(rig.watchStarts == 1)
     }
 
-    @Test @MainActor
-    func watchRetiresOnSleepDisableAndQuitAndRearmsOnlyNewSessions() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func watchRetiresOnSleepDisableAndQuitAndRearmsOnlyNewSessions(lidClosed: Bool) async throws {
         let rig = ClamshellRig()
         let coordinator = rig.coordinator
         defer { rig.cleanup() }
-        rig.setLid(closed: true, onAC: false)
+        rig.setLid(closed: lidClosed, onAC: !lidClosed)
         coordinator.toggleIdleKeepAwake()
-        #expect(rig.watchStarts == 0, "Idle assertions alone must not start the closed-lid watch")
+        #expect(rig.watchStarts == 0, "Idle assertions alone must not start the clamshell watch")
         coordinator.toggleClamshellLock()
         try #require(await rig.waitUntil { !coordinator.isBusy && coordinator.isClamshellLocked })
         #expect(rig.watchStarts == 1)
@@ -419,6 +482,29 @@ struct PowerGuardClamshellTests {
     }
 
     @Test @MainActor
+    func silentOpenLidLossRechecksBatteryBeforeAnyRepair() async throws {
+        let rig = ClamshellRig()
+        let coordinator = rig.coordinator
+        defer { rig.cleanup() }
+        rig.setLid(closed: false, onAC: true)
+        coordinator.toggleClamshellLock()
+        try #require(await rig.waitUntil { !coordinator.isBusy && coordinator.isClamshellLocked })
+        try #require(await rig.waitUntil(timeout: .seconds(6)) { rig.rootReads >= 3 })
+
+        // No hardware callback delivers the changed power source or charge.
+        // The narrow root read must reach a full snapshot before attempting recovery.
+        rig.observed.isOnACPower = false
+        rig.observed.batteryPercentage = coordinator.lowBatteryThreshold
+        rig.observed.sleepDisabledKernel = false
+        try #require(await rig.waitUntil(timeout: .seconds(5)) { !coordinator.hasGuardSession && !coordinator.isBusy })
+        #expect(rig.writes == [.init(enabled: true, allowPrompt: true), .init(enabled: false, allowPrompt: false)])
+        #expect(rig.observed.observedSleepDisabled == false && !rig.ownsSleepDisable)
+        #expect(rig.watchEnds == 1)
+        #expect(rig.activeAssertions.isEmpty)
+        #expect(rig.display.userActivityCount == 0)
+    }
+
+    @Test @MainActor
     func expiryAlsoClearsLidOnlySessionWhenIdleWasTurnedOff() async throws {
         let rig = ClamshellRig()
         let coordinator = rig.coordinator
@@ -427,10 +513,13 @@ struct PowerGuardClamshellTests {
         try #require(await rig.waitUntil { coordinator.isClamshellLocked })
         coordinator.toggleIdleKeepAwake()
         let deadline = try #require(coordinator.expirationDate)
+        #expect(rig.watchStarts == 1)
         coordinator.extendSession(by: -deadline.timeIntervalSinceNow - 1)
         try #require(await rig.waitUntil { rig.writes.count == 2 && !coordinator.isBusy })
         #expect(rig.writes.last == .init(enabled: false, allowPrompt: false))
         #expect(!coordinator.hasGuardSession)
+        #expect(rig.watchEnds == 1)
+        #expect(rig.observed.observedSleepDisabled == false && !rig.ownsSleepDisable)
         #expect(rig.activeAssertions.isEmpty)
     }
 

@@ -87,7 +87,7 @@ Companion CLI: Packages/ZtatPowerGuard/Sources/ZtatPowerGuardCLI (ztat-hold) ─
 12. **零空闲启动**：默认不创建 `AppIcon` 兜底图标、不自动弹出设置窗口。
 
 ### ZtatPowerGuard 引擎优化 (`Packages/ZtatPowerGuard`)
-13. **事件驱动，闭盖保活期间复核内核**：平时使用 `IOServiceAddInterestNotification` (`IOPMrootDomain`)、`IOPSNotificationCreateRunLoopSource` 和 `NSWorkspace` 通知。用户开启、内核确认且闭盖时，约每秒复核盖状态与 `SleepDisabled`；值未变时不刷新界面、不运行命令。发现静默掉值后沿原电量、到期和归属规则限次非交互恢复；不新增空闲防休眠、显示防熄屏或用户活动断言。开盖、停用、系统将睡或退出均停止复核。
+13. **事件驱动，已确认的合盖保活会话复核内核**：平时使用 `IOServiceAddInterestNotification` (`IOPMrootDomain`)、`IOPSNotificationCreateRunLoopSource` 和 `NSWorkspace` 通知。仅在用户仍要求、内核已确认的会话内，约每秒复核盖状态与 `SleepDisabled`，不以实际盖开闭、供电或面板可见为条件；值未变时不刷新界面、不运行命令。发现静默掉值后沿原电量、到期和归属规则限次非交互恢复；不新增空闲防休眠、显示防熄屏或用户活动断言。停用、系统将睡或退出均停止复核，睡醒通过正常路径重新确认；开盖恢复背光但不终止有效保活会话。
 14. **零泄漏断言与崩溃安全恢复**：复用并正确释放 `IOPMAssertionDeclareUserActivity` ID；不再派生易成孤儿进程的 `caffeinate`；落盘记录 `disablesleep` 归属与熄屏前亮度，崩溃重启后自动恢复；采用 `#uid` 最小权限 sudoers（仅放行 `disablesleep 0/1`）+ `visudo -cf` 校验；低电量/到期时调用 `IOPMSleepSystem` 重试确保合盖真休眠；内建屏精确锁定（`CGDisplayIsBuiltin`）+ 三层亮度 API 降级 + Carbon 热键/亮度键无障碍免授权恢复。
 
 同一登录用户的 App 与配套 `ztat-hold` 以应用支持目录下固定的 `clamshell.lock` 串行提交，范围包括命令、根域读回及归属更新。`clamshell-session` 区分未确认的准备记录与可修复的已确认会话；重复 On 沿用已有会话，新 On 先持久准备及保存清理归属，再写电源，实际读回 ON 后才确认会话。准备失败不写电源；确认失败在锁内非交互尝试恢复本次新改的 ON，若不能恢复则报告读回并保留清理归属。停用先撤销修复资格，原子替换失败时可在已打开的锁 inode 上保存禁修标记，不更换该 inode；仍尝试恢复休眠，只有确认 OFF 才清除原 `sleepDisabledOwned` 归属。正常退出沿用户的退出恢复设置走同一停用路径；非交互恢复在每次写入前重验已确认会话与归属。旧版可读原清理记录，但不理解所有新状态。换版须正常停止旧 App 和在跑的 CLI（包括 daemon），一起替换 App 与配套 CLI，不混跑写入版。配套 CLI 以同一登录用户调用，pmset 仍由原 sudo/系统授权执行。

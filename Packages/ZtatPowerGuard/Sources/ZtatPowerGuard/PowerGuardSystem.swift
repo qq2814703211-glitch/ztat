@@ -30,7 +30,7 @@ struct PowerGuardSystem {
         // Do not hold either kind of idle sleep or opt out of process termination.
         let options = ProcessInfo.ActivityOptions.userInitiatedAllowingIdleSystemSleep
             .subtracting([.automaticTerminationDisabled, .suddenTerminationDisabled])
-        let activity = process.beginActivity(options: options, reason: "ztat closed-lid protection monitor")
+        let activity = process.beginActivity(options: options, reason: "ztat clamshell protection monitor")
         return { process.endActivity(activity) }
     }
     var isSessionLocked: () -> Bool = {
